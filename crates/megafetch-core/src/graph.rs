@@ -109,26 +109,51 @@ impl Graph {
         if let Some(start) = start {
             queue.push_back((start, 0));
         }
-        while let Some((node, depth)) = queue.pop_front() {
-            if visited.iter().any(|v| v == &node.id) {
-                continue;
-            }
-            visited.push(node.id.clone());
-            out.push((depth, node));
-            let mut children: Vec<&Edge> =
-                self.edges.iter().filter(|e| e.from == node.id).collect();
-            children.sort_by(|a, b| {
-                (edge_rank(&a.kind), a.to.as_str()).cmp(&(edge_rank(&b.kind), b.to.as_str()))
-            });
-            for e in children {
-                if let Some(n) = self.nodes.iter().find(|n| n.id == e.to) {
-                    if !visited.iter().any(|v| v == &n.id) {
-                        queue.push_back((n, depth + 1));
-                    }
-                }
+        // Parcours principal.
+        run_bfs(&mut queue, self, &mut visited, &mut out);
+        // Nœuds inatteignables depuis le terminal (ex. contexte SSH/CI dont les arêtes
+        // pointent vers le shell) : racines secondaires en ordre déterministe,
+        // jamais silencieusement exclus.
+        let mut remaining: Vec<&str> = self
+            .nodes
+            .iter()
+            .map(|n| n.id.as_str())
+            .filter(|id| !visited.iter().any(|v| v == id))
+            .collect();
+        remaining.sort_unstable();
+        for id in remaining {
+            if let Some(n) = self.nodes.iter().find(|n| n.id == id) {
+                queue.push_back((n, 0));
+                run_bfs(&mut queue, self, &mut visited, &mut out);
             }
         }
         out
+    }
+}
+
+fn run_bfs<'a>(
+    queue: &mut std::collections::VecDeque<(&'a Node, usize)>,
+    graph: &'a Graph,
+    visited: &mut Vec<String>,
+    out: &mut Vec<(usize, &'a Node)>,
+) {
+    while let Some((node, depth)) = queue.pop_front() {
+        if visited.iter().any(|v| v == &node.id) {
+            continue;
+        }
+        visited.push(node.id.clone());
+        out.push((depth, node));
+        let mut children: Vec<&Edge> = graph.edges.iter().filter(|e| e.from == node.id).collect();
+        children.sort_by(|a, b| {
+            (edge_rank(&a.kind), a.to.as_str()).cmp(&(edge_rank(&b.kind), b.to.as_str()))
+        });
+        for e in children {
+            if let Some(n) = graph.nodes.iter().find(|n| n.id == e.to) {
+                if !visited.iter().any(|v| v == &n.id) {
+                    queue.push_back((n, depth + 1));
+                }
+            }
+        }
     }
 }
 

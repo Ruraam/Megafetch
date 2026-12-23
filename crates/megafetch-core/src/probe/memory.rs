@@ -253,37 +253,59 @@ fn hard_fields(
             .map(|p| p.display().to_string())
             .unwrap_or_default()
     );
+    let missing_note = if chain.missing.is_empty() {
+        None
+    } else {
+        Some(format!(
+            "{} ancêtre(s) sans fichier de limite: {}",
+            chain.missing.len(),
+            chain.missing.join("; ")
+        ))
+    };
 
     if !chain.unreadable.is_empty() {
-        let p = Provenance::new(&base, "lecture de la hiérarchie cgroup")
+        let mut p = Provenance::new(&base, "lecture de la hiérarchie cgroup")
             .with_limit(format!("state=unreadable: {}", chain.unreadable.join("; ")));
+        if let Some(m) = &missing_note {
+            p = p.with_limit(m.clone());
+        }
         return (
             Field::unknown(p.clone()),
             Field::known("state=unreadable".into(), Level::Lu, p),
         );
     }
     if let Some(kib) = chain.finite_min {
-        let prov = Provenance::new(
+        let mut p = Provenance::new(
             &base,
             "minimum des limites finies sur les ancêtres visibles",
         )
         .with_limit(format!("state=limited min={kib} KiB"));
+        if let Some(m) = &missing_note {
+            p = p.with_limit(m.clone());
+        }
         return (
-            Field::known(kib, Level::Lu, prov.clone()),
-            Field::known(format!("state=limited min={kib} KiB"), Level::Lu, prov),
+            Field::known(kib, Level::Lu, p.clone()),
+            Field::known(format!("state=limited min={kib} KiB"), Level::Lu, p),
         );
     }
     if chain.read_any {
-        let p = Provenance::new(&base, "toutes les limites lues sont illimitées")
+        let mut p = Provenance::new(&base, "toutes les limites lues sont illimitées")
             .with_limit("state=unlimited (max/illimité partout)");
+        if let Some(m) = &missing_note {
+            p = p.with_limit(m.clone());
+        }
         return (
             Field::unknown(p.clone()),
             Field::known("state=unlimited".into(), Level::Lu, p),
         );
     }
-    let p = Provenance::new(&base, "aucune limite lisible").with_limit(
-        "state=not_mounted_or_absent (contrôleur mémoire non activé ou fichier absent)",
-    );
+    // Aucune lecture: absence n'est pas une preuve d'absence de limite, et
+    // absent (fichiers non exposés) est distinct de not_mounted (pas de montage).
+    let mut p = Provenance::new(&base, "aucune limite lisible")
+        .with_limit("state=absent: fichiers de limite absents (contrôleur mémoire non activé/exposé); le montage cgroup2 existe, ce n'est pas not_mounted");
+    if let Some(m) = &missing_note {
+        p = p.with_limit(m.clone());
+    }
     (
         Field::unknown(p.clone()),
         Field::known("state=absent".into(), Level::Lu, p),
@@ -315,86 +337,93 @@ fn soft_fields(chain: &Chain, label: &str, dirs: &[PathBuf]) -> (Field<u64>, Fie
             Field::known("state=unlimited".into(), Level::Lu, p),
         );
     }
-    let p = Provenance::new(&base, "aucune limite souple lisible").with_limit("state=absent");
+    let p = Provenance::new(&base, "aucune limite souple lisible")
+        .with_limit("state=absent: memory.high non exposé (ce n'est pas not_mounted)");
     (
         Field::unknown(p.clone()),
         Field::known("state=absent".into(), Level::Lu, p),
     )
 }
 
+/// Champs uniformes pour un état non résolu (unreadable, not_mounted, outside…).
+fn explicit_all(state: &str, detail: &str) -> CgroupFields {
+    let p = Provenance::new("cgroup: état", "résolution de la limite mémoire")
+        .with_limit(format!("state={state}: {detail}"));
+    CgroupFields {
+        hard: Field::unknown(p.clone()),
+        hard_source: Field::known(format!("state={state}"), Level::Lu, p.clone()),
+        soft: Field::unknown(p.clone()),
+        soft_source: Field::known(format!("state={state}"), Level::Lu, p),
+    }
+}
+
 fn detect_scope_limit(ctx: &Context) -> CgroupFields {
     let cgroup_path = ctx.roots.proc.join("self/cgroup");
     let cgroup = match read_to_string(&cgroup_path) {
         Ok(s) => s,
-        Err(e) => {
-            let p = Provenance::new(cgroup_path.to_string_lossy(), "lecture /proc/self/cgroup")
-                .with_limit(format!("state=unreadable: {e}"));
-            return CgroupFields {
-                hard: Field::unknown(p.clone()),
-                hard_source: Field::known("state=unreadable".into(), Level::Lu, p.clone()),
-                soft: Field::unknown(p.clone()),
-                soft_source: Field::known("state=unreadable".into(), Level::Lu, p),
-            };
-        }
+        Err(e) => return explicit_all("unreadable", &format!("/proc/self/cgroup illisible: {e}")),
     };
 
     let mountinfo_path = ctx.roots.proc.join("self/mountinfo");
-    let mountinfo = read_to_string(&mountinfo_path).unwrap_or_default();
+    // Une erreur de lecture de mountinfo est unreadable, jamais not_mounted.
+    let mountinfo = match read_to_string(&mountinfo_path) {
+        Ok(s) => s,
+        Err(e) => {
+            return explicit_all(
+                "unreadable",
+                &format!("/proc/self/mountinfo illisible: {e}"),
+            )
+        }
+    };
     let mounts = parse_mountinfo(&mountinfo);
 
     let cg_v2 = cgroup
         .lines()
         .find_map(|l| l.strip_prefix("0::").map(|r| r.trim().to_string()));
 
+    let v2_mounts: Vec<&MountEntry> = mounts.iter().filter(|m| m.fstype == "cgroup2").collect();
+
     // cgroup v2 (unifié) prioritaire si monté.
-    if let Some(v2_mount) = mounts.iter().find(|m| m.fstype == "cgroup2") {
-        if let Some(cg_path) = cg_v2 {
-            return match effective_dir(v2_mount, &cg_path) {
-                Some(dir) => {
-                    let dirs = ancestors(&dir, &v2_mount.mount_point);
-                    let hard_chain = read_chain(&dirs, "memory.max", false);
-                    let soft_chain = read_chain(&dirs, "memory.high", false);
-                    let (hard, hard_source) = hard_fields(
-                        &hard_chain,
-                        "cgroup v2 memory.max",
-                        &dirs,
-                        &v2_mount.mount_point,
-                    );
-                    let (soft, soft_source) =
-                        soft_fields(&soft_chain, "cgroup v2 memory.high", &dirs);
-                    CgroupFields {
-                        hard,
-                        hard_source,
-                        soft,
-                        soft_source,
-                    }
-                }
-                None => {
-                    let p = Provenance::new(
-                        cgroup_path.to_string_lossy(),
-                        "résolution cgroup v2 via mountinfo",
-                    )
-                    .with_limit(format!(
-                        "state=outside_visible_hierarchy: chemin cgroup {cg_path:?} hors de la racine montée {:?} (montage {})",
-                        v2_mount.root, v2_mount.mount_point.display()
-                    ));
-                    CgroupFields {
-                        hard: Field::unknown(p.clone()),
-                        hard_source: Field::known(
-                            "state=outside_visible_hierarchy".into(),
-                            Level::Lu,
-                            p.clone(),
-                        ),
-                        soft: Field::unknown(p.clone()),
-                        soft_source: Field::known(
-                            "state=outside_visible_hierarchy".into(),
-                            Level::Lu,
-                            p,
-                        ),
-                    }
-                }
-            };
+    if !v2_mounts.is_empty() {
+        let cg_path = match cg_v2 {
+            Some(p) => p,
+            None => {
+                // Montage v2 sans entrée 0::: état explicite, aucun repli v1 silencieux.
+                return explicit_all(
+                    "unreadable",
+                    "cgroup2 monté mais aucune entrée '0::' dans /proc/self/cgroup; pas de repli v1",
+                );
+            }
+        };
+        let mut tried: Vec<String> = Vec::new();
+        for m in &v2_mounts {
+            tried.push(format!(
+                "root={} mount={}",
+                m.root.display(),
+                m.mount_point.display()
+            ));
+            if let Some(dir) = effective_dir(m, &cg_path) {
+                let dirs = ancestors(&dir, &m.mount_point);
+                let hard_chain = read_chain(&dirs, "memory.max", false);
+                let soft_chain = read_chain(&dirs, "memory.high", false);
+                let (hard, hard_source) =
+                    hard_fields(&hard_chain, "cgroup v2 memory.max", &dirs, &m.mount_point);
+                let (soft, soft_source) = soft_fields(&soft_chain, "cgroup v2 memory.high", &dirs);
+                return CgroupFields {
+                    hard,
+                    hard_source,
+                    soft,
+                    soft_source,
+                };
+            }
         }
+        return explicit_all(
+            "outside_visible_hierarchy",
+            &format!(
+                "chemin cgroup {cg_path:?} hors de tous les montages cgroup2 visibles; essayés: {}",
+                tried.join(" | ")
+            ),
+        );
     }
 
     // cgroup v1 : entrée mountinfo fstype=cgroup avec "memory" dans les options.
@@ -433,38 +462,24 @@ fn detect_scope_limit(ctx: &Context) -> CgroupFields {
                     soft_source,
                 };
             }
-            let p = Provenance::new(
-                cgroup_path.to_string_lossy(),
-                "résolution cgroup v1 via mountinfo",
-            )
-            .with_limit(format!(
-                "state=outside_visible_hierarchy: chemin {cg_path:?} hors racine {:?}",
-                v1_mount.root
-            ));
-            return CgroupFields {
-                hard: Field::unknown(p.clone()),
-                hard_source: Field::known(
-                    "state=outside_visible_hierarchy".into(),
-                    Level::Lu,
-                    p.clone(),
+            return explicit_all(
+                "outside_visible_hierarchy",
+                &format!(
+                    "chemin cgroup v1 {cg_path:?} hors racine montée {:?}",
+                    v1_mount.root
                 ),
-                soft: Field::unknown(p.clone()),
-                soft_source: Field::known("state=outside_visible_hierarchy".into(), Level::Lu, p),
-            };
+            );
         }
+        return explicit_all(
+            "unreadable",
+            "montage cgroup v1 memory présent mais aucune entrée memory dans /proc/self/cgroup",
+        );
     }
 
-    let p = Provenance::new(
-        mountinfo_path.to_string_lossy(),
-        "recherche montage cgroup dans mountinfo",
+    explicit_all(
+        "not_mounted",
+        "aucun montage cgroup2 (ni cgroup v1 memory) visible dans /proc/self/mountinfo",
     )
-    .with_limit("state=not_mounted: aucun montage cgroup2 (ni cgroup v1 memory) visible");
-    CgroupFields {
-        hard: Field::unknown(p.clone()),
-        hard_source: Field::known("state=not_mounted".into(), Level::Lu, p.clone()),
-        soft: Field::unknown(p.clone()),
-        soft_source: Field::known("state=not_mounted".into(), Level::Lu, p),
-    }
 }
 
 #[cfg(test)]

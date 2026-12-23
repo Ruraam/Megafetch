@@ -64,12 +64,17 @@ pub fn collect(ctx: &Context, kernel: &KernelInfo, ctx_info: &ContextInfo) -> St
     });
 
     // Noyau hôte (observé, ou noyau sous UML).
-    if uml.is_some() {
+    if let Some(d) = &uml {
+        let uml_label = if d.level == Level::Lu {
+            format!("{kernel_label} (UML)")
+        } else {
+            format!("noyau UML possible (hostfs seul, faux positif possible) {kernel_label}")
+        };
         graph.push_node(Node {
             id: "kernel:uml".into(),
             kind: NodeKind::Kernel,
-            label: format!("{kernel_label} (UML)"),
-            level: kernel_level,
+            label: uml_label,
+            level: d.level,
             details: vec![("détection".into(), "UML".into())],
         });
         graph.push_node(Node {
@@ -511,10 +516,12 @@ fn detect_proot(ctx: &Context) -> Option<Detection> {
 
 fn detect_uml(ctx: &Context) -> Option<Detection> {
     let mut indices = Vec::new();
+    let mut strong = false;
     // Signatures précises : pas de contains("uml") libre.
     if let Ok(ver) = read_to_string(&ctx.roots.proc.join("version")) {
         if ver.contains("User Mode Linux") {
             indices.push("/proc/version contient 'User Mode Linux'".into());
+            strong = true;
         }
     }
     if let Ok(filesystems) = read_to_string(&ctx.roots.proc.join("filesystems")) {
@@ -528,14 +535,21 @@ fn detect_uml(ctx: &Context) -> Option<Detection> {
     if indices.is_empty() {
         return None;
     }
+    // hostfs seul = indice faible : DÉCLARÉ, jamais MESURÉ/LU, faux positif possible affiché.
+    let level = if strong { Level::Lu } else { Level::Declare };
+    let mut false_positives =
+        vec!["chaîne 'User Mode Linux' présente dans un noyau non-UML (très improbable)".into()];
+    if !strong {
+        false_positives.push(
+            "hostfs peut être monté hors UML (module noyau) : détection par hostfs seul = DÉCLARÉE, non prouvée"
+                .into(),
+        );
+    }
     Some(Detection {
         name: "uml".into(),
-        level: Level::Lu,
+        level,
         indices,
-        false_positives: vec![
-            "hostfs monté hors UML (rare, module noyau)".into(),
-            "chaîne 'User Mode Linux' présente dans un noyau non-UML (très improbable)".into(),
-        ],
+        false_positives,
     })
 }
 

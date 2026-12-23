@@ -119,3 +119,24 @@ Mesures et hash finaux: voir rapport de livraison lot 1-ter.
 Compteurs : 57 tests (11 CLI intégration + 8 core unitaires + 38 core intégration),
 debug et release. Les 32 tests antérieurs sont conservés (corps adaptés uniquement quand
 le mandat change la sémantique : conflit explicite, UML comme noyau, cgroup via mountinfo).
+
+## Lot 1-septies (reliquats E-01/E-02/E-04)
+
+- **E-01** : tout champ INCONNU ou repli conserve les limites de la lecture qui l'a produit.
+  Cas couverts par tests dédiés : `cpu.model` introuvable après cpuinfo tronqué, `cpu.affinity`
+  après status tronqué, branche inconnue d'uptime, hostname et shell via lecture méta
+  (`read_to_string_trim_meta`) au lieu de la lecture simple. Un INCONNU après troncature
+  n'est plus indistinguable d'un champ absent.
+- **E-02** : erreur de lecture de mountinfo = `unreadable` (jamais `not_mounted`) ;
+  cgroup2 monté sans entrée `0::` = `unreadable` explicite sans repli v1 silencieux ;
+  `missing` exploité dans les limites finales ; `absent` distinct de `not_mounted` ;
+  plusieurs montages cgroup2 essayés jusqu'à racine compatible (sinon
+  `outside_visible_hierarchy` motivé listant les candidats). Fixtures ajoutées :
+  mountinfo illisible, `0::` absent, montages multiples, hiérarchie partielle.
+- **E-04** : les nœuds SSH/CI sont désormais présents dans le parcours terminal
+  (forêt : racines secondaires déterministes, plus d'exclusion silencieuse) ;
+  couches sœurs sans imbrication prouvée = aucune arête inventée (test) ;
+  UML détecté par hostfs seul = niveau DÉCLARÉ et libellé « faux positif possible ».
+
+Compteurs : 66 tests (11 CLI + 8 core unitaires + 47 core intégration), debug et release.
+Les 57 tests du lot 1-sexies sont conservés.

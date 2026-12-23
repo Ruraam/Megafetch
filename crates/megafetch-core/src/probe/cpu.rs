@@ -34,19 +34,22 @@ pub fn collect(ctx: &Context) -> CpuResult {
             Field::known(m, Level::Lu, p)
         })
         .unwrap_or_else(|| {
-            Field::unknown(
-                Provenance::new(
-                    cpuinfo_path.to_string_lossy(),
-                    "lecture /proc/cpuinfo model name",
-                )
-                .with_limit(
-                    cpuinfo
-                        .as_ref()
-                        .err()
-                        .cloned()
-                        .unwrap_or_else(|| "champ absent".into()),
-                ),
+            let mut p = Provenance::new(
+                cpuinfo_path.to_string_lossy(),
+                "lecture /proc/cpuinfo model name",
             )
+            .with_limit(
+                cpuinfo
+                    .as_ref()
+                    .err()
+                    .cloned()
+                    .unwrap_or_else(|| "champ absent".into()),
+            );
+            // E-01: un INCONNU après troncature n'est jamais indistinguable d'un absent.
+            if cpuinfo_truncated {
+                p = p.with_limit(truncation_limit());
+            }
+            Field::unknown(p)
         });
 
     let cpuinfo_count = cpuinfo
@@ -91,8 +94,8 @@ pub fn collect(ctx: &Context) -> CpuResult {
             }
             Field::known(v, Level::Lu, p)
         }
-        None => Field::unknown(
-            Provenance::new(
+        None => {
+            let mut p = Provenance::new(
                 status_path.to_string_lossy(),
                 "lecture /proc/self/status Cpus_allowed_list",
             )
@@ -102,8 +105,12 @@ pub fn collect(ctx: &Context) -> CpuResult {
                     .err()
                     .cloned()
                     .unwrap_or_else(|| "champ absent".into()),
-            ),
-        ),
+            );
+            if status_truncated {
+                p = p.with_limit(truncation_limit());
+            }
+            Field::unknown(p)
+        }
     };
 
     // also report cpuinfo count as a limit/note when it differs? conflict handled.

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use crate::model::{Candidate, Conflict, Field, Level, Provenance};
-use crate::probe::{read_link, read_to_string_trim, Context};
+use crate::probe::{read_link, read_to_string_trim_meta, truncation_limit, Context};
 use crate::report::ContextInfo;
 
 pub struct ContextResult {
@@ -31,9 +31,9 @@ pub fn collect(ctx: &Context) -> ContextResult {
 
 fn collect_hostname(ctx: &Context, conflicts: &mut Vec<Conflict>) -> Field<String> {
     let proc_path = ctx.roots.proc.join("sys/kernel/hostname");
-    let proc_val = read_to_string_trim(&proc_path)
-        .ok()
-        .filter(|s| !s.is_empty());
+    let proc_read = read_to_string_trim_meta(&proc_path);
+    let proc_truncated = proc_read.as_ref().map(|r| r.truncated).unwrap_or(false);
+    let proc_val = proc_read.ok().map(|r| r.text).filter(|s| !s.is_empty());
     let env_val = ctx
         .env
         .get("HOSTNAME")
@@ -75,20 +75,27 @@ fn collect_hostname(ctx: &Context, conflicts: &mut Vec<Conflict>) -> Field<Strin
                     .with_limit("conflit explicite: voir objet conflicts (aucun arbitrage)"),
             )
         }
-        (Some(p), _) => Field::known(
-            p,
-            Level::Lu,
-            Provenance::new(
+        (Some(p), _) => {
+            let mut prov = Provenance::new(
                 proc_path.to_string_lossy(),
                 "lecture /proc/sys/kernel/hostname",
-            ),
-        ),
-        (None, Some(e)) => Field::known(
-            e,
-            Level::Declare,
-            Provenance::new("env:HOSTNAME", "variable d'environnement HOSTNAME")
-                .with_limit("hostname noyau illisible; valeur déclarée uniquement"),
-        ),
+            );
+            if proc_truncated {
+                prov = prov.with_limit(truncation_limit());
+            }
+            Field::known(p, Level::Lu, prov)
+        }
+        (None, Some(e)) => {
+            let mut prov = Provenance::new("env:HOSTNAME", "variable d'environnement HOSTNAME")
+                .with_limit("hostname noyau illisible; valeur déclarée uniquement");
+            if proc_truncated {
+                prov = prov.with_limit(format!(
+                    "lecture procfs tronquée ({}): le hostname noyau peut être masqué",
+                    truncation_limit()
+                ));
+            }
+            Field::known(e, Level::Declare, prov)
+        }
         (None, None) => {
             // Repli syscall uname(2) nodename / gethostname sans sous-processus.
             if let Some(name) = crate::probe::os::uname_hostname_fallback() {
@@ -154,9 +161,12 @@ fn collect_shell(ctx: &Context) -> Field<String> {
         let mut p = Provenance::new("env:SHELL", "variable d'environnement SHELL");
         if let Some(ppid) = ctx.ppid {
             let comm_path = ctx.roots.proc.join(ppid.to_string()).join("comm");
-            if let Ok(comm) = read_to_string_trim(&comm_path) {
-                if !comm.is_empty() {
-                    p = p.with_limit(format!("processus parent (ppid={ppid}) comm={comm}"));
+            if let Ok(rt) = read_to_string_trim_meta(&comm_path) {
+                if !rt.text.is_empty() {
+                    p = p.with_limit(format!("processus parent (ppid={ppid}) comm={}", rt.text));
+                }
+                if rt.truncated {
+                    p = p.with_limit(truncation_limit());
                 }
             }
         }
@@ -166,14 +176,15 @@ fn collect_shell(ctx: &Context) -> Field<String> {
     // Repli : comm du processus parent.
     if let Some(ppid) = ctx.ppid {
         let comm_path = ctx.roots.proc.join(ppid.to_string()).join("comm");
-        if let Ok(comm) = read_to_string_trim(&comm_path) {
-            if !comm.is_empty() {
-                return Field::known(
-                    comm,
-                    Level::Lu,
+        if let Ok(rt) = read_to_string_trim_meta(&comm_path) {
+            if !rt.text.is_empty() {
+                let mut prov =
                     Provenance::new(comm_path.to_string_lossy(), "lecture /proc/<ppid>/comm")
-                        .with_limit("nom du processus parent, pas une déclaration $SHELL"),
-                );
+                        .with_limit("nom du processus parent, pas une déclaration $SHELL");
+                if rt.truncated {
+                    prov = prov.with_limit(truncation_limit());
+                }
+                return Field::known(rt.text, Level::Lu, prov);
             }
         }
     }

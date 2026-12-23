@@ -612,8 +612,12 @@ fn e02_cgroup_unlimited_unreadable_not_mounted_outside() {
         .unwrap_or("")
         .contains("state=unreadable"));
 
-    // not mounted
+    // not mounted : mountinfo lisible mais aucun montage cgroup.
     let (_root, ctx) = base_fixture("e02-notmounted");
+    write(
+        &ctx.roots.proc.join("self/mountinfo"),
+        "20 1 0:20 / / rw - ext4 /dev/root rw\n",
+    );
     let r = megafetch_core::collect::collect(&ctx);
     assert!(r.memory.scope_limit_kib.value.is_none());
     assert_eq!(
@@ -982,5 +986,271 @@ fn e05_stronger_index_raises_level_above_env_only() {
             .unwrap()
             .level,
         Level::Lu
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Lot 1-septies (reliquats E-01/E-02/E-04)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn e01_unknown_after_truncation_is_not_indistinguishable_from_absent() {
+    let cap = megafetch_core::probe::MAX_READ_BYTES;
+
+    // cpu.model introuvable après lecture tronquée de cpuinfo.
+    let (_root, ctx) = base_fixture("e01s-model");
+    let mut cpuinfo = String::new();
+    while cpuinfo.len() + 2 <= cap + 10 {
+        cpuinfo.push_str("#\n");
+    }
+    write(&ctx.roots.proc.join("cpuinfo"), &cpuinfo);
+    let r = megafetch_core::collect::collect(&ctx);
+    assert!(r.cpu.model.value.is_none());
+    assert!(
+        r.cpu
+            .model
+            .provenance
+            .limits
+            .iter()
+            .any(|l| l.contains("truncated=true")),
+        "cpu.model INCONNU après troncature doit porter la limite: {:?}",
+        r.cpu.model.provenance.limits
+    );
+
+    // cpu.affinity INCONNU après status tronqué.
+    let (_root, ctx) = base_fixture("e01s-aff");
+    let mut status = String::new();
+    while status.len() + 12 <= cap + 10 {
+        status.push_str("Filler:\t1\n");
+    }
+    write(&ctx.roots.proc.join("self/status"), &status);
+    let r = megafetch_core::collect::collect(&ctx);
+    assert!(r.cpu.affinity.value.is_none());
+    assert!(r
+        .cpu
+        .affinity
+        .provenance
+        .limits
+        .iter()
+        .any(|l| l.contains("truncated=true")));
+
+    // uptime : branche inconnue après lecture tronquée.
+    let (_root, ctx) = base_fixture("e01s-uptime");
+    let mut up = String::from("bogus ");
+    while up.len() + 2 <= cap + 10 {
+        up.push_str("#\n");
+    }
+    write(&ctx.roots.proc.join("uptime"), &up);
+    let r = megafetch_core::collect::collect(&ctx);
+    assert!(r.uptime.seconds.value.is_none());
+    assert!(r
+        .uptime
+        .seconds
+        .provenance
+        .limits
+        .iter()
+        .any(|l| l.contains("truncated=true")));
+
+    // hostname via lecture méta : troncature conservée.
+    let (_root, ctx) = base_fixture("e01s-host");
+    let mut host = String::from("myhost\n");
+    while host.len() + 2 <= cap + 10 {
+        host.push_str("#\n");
+    }
+    write(&ctx.roots.proc.join("sys/kernel/hostname"), &host);
+    let r = megafetch_core::collect::collect(&ctx);
+    assert!(r
+        .context
+        .hostname
+        .provenance
+        .limits
+        .iter()
+        .any(|l| l.contains("truncated=true")));
+
+    // shell : comm du parent tronqué via lecture méta.
+    let (_root, ctx) = base_fixture("e01s-shell");
+    let mut comm = String::from("bash\n");
+    while comm.len() + 2 <= cap + 10 {
+        comm.push_str("#\n");
+    }
+    write(&ctx.roots.proc.join("1/comm"), &comm);
+    let r = megafetch_core::collect::collect(&ctx);
+    assert!(r
+        .context
+        .shell
+        .provenance
+        .limits
+        .iter()
+        .any(|l| l.contains("truncated=true")));
+}
+
+#[test]
+fn e02_mountinfo_error_is_unreadable_never_not_mounted() {
+    let (_root, ctx) = base_fixture("e02s-mountinfo-err");
+    // mountinfo est un répertoire => erreur de lecture.
+    fs::create_dir_all(ctx.roots.proc.join("self/mountinfo")).unwrap();
+    let r = megafetch_core::collect::collect(&ctx);
+    assert_eq!(
+        r.memory.scope_limit_source.value.as_deref(),
+        Some("state=unreadable")
+    );
+}
+
+#[test]
+fn e02_cgroup2_without_zero_entry_is_explicit_no_v1_fallback() {
+    let (_root, ctx) = base_fixture("e02s-nozero");
+    let mp = ctx.roots.sys.join("fs/cgroup");
+    fs::create_dir_all(&mp).unwrap();
+    // cgroup2 monté + montage v1 memory présent : aucun repli v1 silencieux.
+    write(
+        &ctx.roots.proc.join("self/mountinfo"),
+        &format!(
+            "30 1 0:26 / {} rw - cgroup2 cgroup rw\n31 1 0:27 / {} rw - cgroup memory rw\n",
+            mp.display(),
+            mp.display()
+        ),
+    );
+    // aucune entrée 0:: ; une entrée v1 existe pourtant.
+    write(&ctx.roots.proc.join("self/cgroup"), "1:memory:/somewhere\n");
+    let r = megafetch_core::collect::collect(&ctx);
+    assert_eq!(
+        r.memory.scope_limit_source.value.as_deref(),
+        Some("state=unreadable"),
+        "le repli v1 ne doit pas être silencieux quand cgroup2 est monté"
+    );
+}
+
+#[test]
+fn e02_multiple_cgroup2_mounts_try_candidates() {
+    let (_root, ctx) = base_fixture("e02s-multi");
+    let mp1 = ctx.roots.sys.join("fs/cgroup/incompatible");
+    let mp2 = ctx.roots.sys.join("fs/cgroup/compatible");
+    fs::create_dir_all(&mp1).unwrap();
+    fs::create_dir_all(mp2.join("sub")).unwrap();
+    write(
+        &ctx.roots.proc.join("self/mountinfo"),
+        &format!(
+            "30 1 0:26 /autre {} rw - cgroup2 cgroup rw\n31 1 0:27 / {} rw - cgroup2 cgroup rw\n",
+            mp1.display(),
+            mp2.display()
+        ),
+    );
+    write(&ctx.roots.proc.join("self/cgroup"), "0::/sub\n");
+    write(&mp2.join("memory.max"), "1073741824\n"); // 1 GiB au montage compatible
+    let r = megafetch_core::collect::collect(&ctx);
+    assert_eq!(r.memory.scope_limit_kib.value, Some(1024 * 1024));
+}
+
+#[test]
+fn e02_absent_is_distinct_from_not_mounted_and_missing_is_reported() {
+    // Montage présent, aucun fichier memory.max : état absent, PAS not_mounted.
+    let (_root, ctx) = base_fixture("e02s-absent");
+    let mp = ctx.roots.sys.join("fs/cgroup");
+    fs::create_dir_all(&mp).unwrap();
+    write(
+        &ctx.roots.proc.join("self/mountinfo"),
+        &format!("30 1 0:26 / {} rw - cgroup2 cgroup rw\n", mp.display()),
+    );
+    write(&ctx.roots.proc.join("self/cgroup"), "0::/\n");
+    let r = megafetch_core::collect::collect(&ctx);
+    assert_eq!(
+        r.memory.scope_limit_source.value.as_deref(),
+        Some("state=absent")
+    );
+    let limits = r.memory.scope_limit_kib.provenance.limits.join(" ");
+    assert!(
+        limits.contains("PAS not_mounted")
+            || limits.contains("pas not_mounted")
+            || limits.contains("n'est pas not_mounted")
+    );
+}
+
+#[test]
+fn e02_partial_hierarchy_missing_ancestor_reported() {
+    let (_root, ctx) = base_fixture("e02s-partial");
+    let mp = ctx.roots.sys.join("fs/cgroup");
+    fs::create_dir_all(mp.join("a/b")).unwrap();
+    write(
+        &ctx.roots.proc.join("self/mountinfo"),
+        &format!("30 1 0:26 / {} rw - cgroup2 cgroup rw\n", mp.display()),
+    );
+    write(&ctx.roots.proc.join("self/cgroup"), "0::/a/b\n");
+    // Racine avec limite, ancêtre a sans fichier, b avec max.
+    write(&mp.join("memory.max"), "2147483648\n");
+    write(&mp.join("a/b/memory.max"), "max\n");
+    let r = megafetch_core::collect::collect(&ctx);
+    assert_eq!(r.memory.scope_limit_kib.value, Some(2 * 1024 * 1024));
+    let limits = r.memory.scope_limit_kib.provenance.limits.join(" ");
+    assert!(
+        limits.contains("sans fichier"),
+        "ancêtre manquant non rapporté: {limits}"
+    );
+}
+
+#[test]
+fn e04_service_nodes_present_in_terminal_traversal() {
+    let (_root, mut ctx) = base_fixture("e04s-service");
+    ctx.env = Env::from_pairs(vec![
+        ("USER", "alice"),
+        ("SHELL", "/bin/bash"),
+        ("TERM", "xterm"),
+        ("SSH_CONNECTION", "10.0.0.1 22 10.0.0.2 22"),
+        ("CI", "true"),
+    ]);
+    let r = megafetch_core::collect::collect(&ctx);
+    let ids: Vec<String> = r
+        .graph
+        .linearized_tree()
+        .iter()
+        .map(|(_, n)| n.id.clone())
+        .collect();
+    assert!(
+        ids.iter().any(|i| i == "ctx:ssh"),
+        "ctx:ssh absent du parcours: {ids:?}"
+    );
+    assert!(
+        ids.iter().any(|i| i == "ctx:ci"),
+        "ctx:ci absent du parcours: {ids:?}"
+    );
+}
+
+#[test]
+fn e04_sibling_layers_no_invented_edges() {
+    let (root, mut ctx) = base_fixture("e04s-siblings");
+    write(&root.join(".dockerenv"), "");
+    ctx.env = Env::from_pairs(vec![
+        ("USER", "alice"),
+        ("SHELL", "/bin/bash"),
+        ("TERM", "xterm"),
+        ("PROOT_TMP_DIR", "/tmp/proot"),
+        ("PREFIX", "/data/data/com.termux/files/usr"),
+    ]);
+    let r = megafetch_core::collect::collect(&ctx);
+    // Aucune imbrication prouvée : aucune arête entre nœuds d'environnement.
+    let between_envs = r
+        .graph
+        .edges
+        .iter()
+        .any(|e| e.from.starts_with("env:") && e.to.starts_with("env:"));
+    assert!(
+        !between_envs,
+        "arête inventée entre environnements: {:?}",
+        r.graph.edges
+    );
+}
+
+#[test]
+fn e04_uml_hostfs_only_is_declared_with_false_positive_label() {
+    let (_root, ctx) = base_fixture("e04s-hostfs");
+    write(&ctx.roots.proc.join("filesystems"), "nodev\thostfs\n");
+    let r = megafetch_core::collect::collect(&ctx);
+    let d = r.detections.iter().find(|d| d.name == "uml").unwrap();
+    assert_eq!(d.level, Level::Declare, "hostfs seul = DÉCLARÉ, jamais LU");
+    let n = r.graph.nodes.iter().find(|n| n.id == "kernel:uml").unwrap();
+    assert_eq!(n.level, Level::Declare);
+    assert!(
+        n.label.contains("faux positif possible"),
+        "libellé: {}",
+        n.label
     );
 }

@@ -22,12 +22,16 @@ pub fn collect(ctx: &Context) -> UptimeInfo {
                         seconds: Field::known(secs as u64, Level::Lu, p),
                     }
                 }
-                _ => UptimeInfo {
-                    seconds: Field::unknown(
-                        Provenance::new(path.to_string_lossy(), "lecture /proc/uptime")
-                            .with_limit("format inattendu"),
-                    ),
-                },
+                _ => {
+                    let mut p = Provenance::new(path.to_string_lossy(), "lecture /proc/uptime")
+                        .with_limit("format inattendu");
+                    if rt.truncated {
+                        p = p.with_limit(truncation_limit());
+                    }
+                    UptimeInfo {
+                        seconds: Field::unknown(p),
+                    }
+                }
             }
         }
         Err(e) => UptimeInfo {
