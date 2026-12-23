@@ -6,7 +6,12 @@ use megafetch_core::probe::Context;
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
-    let argv: Vec<String> = std::env::args().skip(1).collect();
+    // args_os() évite le panic de std::env::args() sur argv non-UTF-8.
+    // Conversion lossy explicite: octets invalides remplacés par U+FFFD.
+    let argv: Vec<String> = std::env::args_os()
+        .skip(1)
+        .map(|s| s.to_string_lossy().into_owned())
+        .collect();
     let args = match megafetch_cli::args::parse(argv) {
         Ok(a) => a,
         Err(e) => {
@@ -38,6 +43,7 @@ fn main() -> ExitCode {
                 eprintln!("megafetch: avertissement: champ --redact inconnu ignoré par l'allowlist: {name}");
             }
         }
+        report = megafetch_core::redact::scrub_report(&report, list);
         report.envelope.redaction = RedactionState::allowlist(list.clone());
     }
 

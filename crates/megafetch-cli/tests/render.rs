@@ -238,3 +238,57 @@ fn json_is_valid_unicode_and_parseable_structure() {
     assert!(stack.is_empty());
     assert!(!in_str);
 }
+
+#[test]
+fn ai_budget_small_no_panic_and_bounded() {
+    let ctx = fixture_ctx("smallbudget");
+    let report = megafetch_core::collect::collect(&ctx);
+    for budget in 0..=64 {
+        let out = megafetch_cli::render::ai::render(&report, None, budget);
+        assert!(out.len() <= budget, "budget={budget} len={}", out.len());
+    }
+}
+
+#[test]
+fn redact_no_leak_graph_conflict_provenance() {
+    let mut ctx = fixture_ctx("leak");
+    // secret path in cwd
+    ctx.cwd = std::path::PathBuf::from("/tmp/SECRET_CWD_PATH");
+    // hostname conflict with secret values
+    ctx.env = Env::from_pairs(vec![
+        ("USER", "alice"),
+        ("SHELL", "/bin/bash"),
+        ("TERM", "xterm-SECRETTERM"),
+        ("HOSTNAME", "SECRET_HOSTNAME"),
+    ]);
+    // also make proc hostname differ to create conflict
+    // base fixture already sets hostname to testhost
+    let mut report = megafetch_core::collect::collect(&ctx);
+    let allow = vec![F::KERNEL_RELEASE.to_string(), F::SOBRIETY.to_string()];
+    report = megafetch_core::redact::scrub_report(&report, &allow);
+    report.envelope.redaction = megafetch_core::model::RedactionState::allowlist(allow.clone());
+    let a = Some(allow.as_slice());
+    let json = megafetch_cli::render::json::render(&report, a);
+    let term = megafetch_cli::render::terminal::render(&report, a);
+    let ai = megafetch_cli::render::ai::render(&report, a, 4000);
+    for out in [&json, &term, &ai] {
+        assert!(!out.contains("SECRET_HOSTNAME"), "hostname leak: {out}");
+        assert!(!out.contains("SECRETTERM"), "term leak: {out}");
+        assert!(!out.contains("SECRET_CWD_PATH"), "cwd leak: {out}");
+        assert!(!out.contains("alice"), "user leak: {out}");
+        assert!(!out.contains("testhost"), "proc hostname leak: {out}");
+        assert!(!out.contains("/bin/bash"), "shell leak: {out}");
+    }
+}
+
+#[test]
+fn non_utf8_arg_no_panic() {
+    use std::os::unix::ffi::OsStringExt;
+    use std::process::Command;
+    let bin = env!("CARGO_BIN_EXE_megafetch");
+    let bad = std::ffi::OsString::from_vec(vec![0xff, 0xfe]);
+    let out = Command::new(bin).arg(&bad).output().expect("run");
+    assert!(out.status.code().is_some(), "process was signaled (panic?)");
+    // bad arg should be rejected cleanly (unknown arg) not panic
+    assert_eq!(out.status.code(), Some(2));
+}

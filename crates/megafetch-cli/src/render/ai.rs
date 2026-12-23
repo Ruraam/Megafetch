@@ -200,26 +200,51 @@ pub fn render(report: &Report, allowlist: Option<&[String]>, budget: usize) -> S
     // Bound to budget bytes.
     let mut out = String::new();
     let marker = "[TRONQUÉ: budget atteint]\n";
+    let mut truncated = false;
     for line in &lines {
         let line = crate::render::sanitize_text(line);
         let needed = line.len() + 1; // +\n
         if out.len() + needed > budget {
-            // try to fit marker
-            if budget > out.len() + marker.len() {
-                out.push_str(marker);
-            } else if out.is_empty() && budget > 0 {
-                // put as much of marker as fits
-                let take = budget.min(marker.len());
-                out.push_str(&marker[..take]);
-            }
-            return out;
+            truncated = true;
+            break;
         }
         out.push_str(&line);
         out.push('\n');
     }
-    // ensure we end within budget (we do). If budget is extremely small, still return what fits.
+    if truncated {
+        // Toujours signaler la troncature quand elle a lieu.
+        // Réserver de la place pour le marqueur (sur frontière UTF-8).
+        if out.len() + marker.len() > budget {
+            let target = budget.saturating_sub(marker.len());
+            let mut end = target.min(out.len());
+            while end > 0 && !out.is_char_boundary(end) {
+                end -= 1;
+            }
+            out.truncate(end);
+        }
+        let remaining = budget.saturating_sub(out.len());
+        let mut end = remaining.min(marker.len());
+        while end > 0 && !marker.is_char_boundary(end) {
+            end -= 1;
+        }
+        if end > 0 {
+            out.push_str(&marker[..end]);
+        }
+        // Si budget trop petit pour le marqueur, on garde un préfixe sûr du marqueur.
+        if out.is_empty() && budget > 0 {
+            let mut end = budget.min(marker.len());
+            while end > 0 && !marker.is_char_boundary(end) {
+                end -= 1;
+            }
+            out.push_str(&marker[..end]);
+        }
+    }
     if out.len() > budget {
-        out.truncate(budget);
+        let mut end = budget;
+        while end > 0 && !out.is_char_boundary(end) {
+            end -= 1;
+        }
+        out.truncate(end);
     }
     out
 }

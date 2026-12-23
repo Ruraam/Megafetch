@@ -168,18 +168,26 @@ pub fn collect_kernel(ctx: &Context) -> KernelInfo {
 
 fn detect_arch(ctx: &Context, uname_machine: Option<String>) -> Field<String> {
     // Prefer reading ELF header of /proc/self/exe (no subprocess, no unsafe).
+    // Lecture bornée: 64 octets suffisent (en-tête ELF), jamais le binaire entier.
     let exe = ctx.roots.proc.join("self/exe");
-    if let Ok(bytes) = std::fs::read(&exe) {
-        if let Some(arch) = arch_from_elf(&bytes) {
-            return Field::known(
-                arch,
-                crate::model::Level::Lu,
-                Provenance::new(
-                    exe.to_string_lossy().into_owned(),
-                    "lecture en-tête ELF e_machine",
-                )
-                .with_limit("architecture du binaire courant, pas forcément celle du noyau hôte"),
-            );
+    if let Ok(mut f) = std::fs::File::open(&exe) {
+        use std::io::Read;
+        let mut bytes = vec![0u8; 64];
+        if let Ok(n) = f.read(&mut bytes) {
+            bytes.truncate(n);
+            if let Some(arch) = arch_from_elf(&bytes) {
+                return Field::known(
+                    arch,
+                    crate::model::Level::Lu,
+                    Provenance::new(
+                        exe.to_string_lossy().into_owned(),
+                        "lecture bornée (64 octets) en-tête ELF e_machine",
+                    )
+                    .with_limit(
+                        "architecture du binaire courant, pas forcément celle du noyau hôte",
+                    ),
+                );
+            }
         }
     }
     // Fallback uname(2) machine (syscall) si fourni.

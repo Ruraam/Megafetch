@@ -383,3 +383,17 @@ fn bounded_read_truncates_large_file() {
         "marker must not be in content"
     );
 }
+
+#[test]
+fn elf_header_read_bounded_f08() {
+    // F-08: /proc/self/exe ne doit pas être lu en entier; un gros fichier avec en-tête ELF valide suffit.
+    let (_root, ctx) = base_fixture("elf-bounded");
+    let mut elf = vec![0u8; 1024 * 1024]; // 1 MiB
+    elf[0..4].copy_from_slice(b"\x7fELF");
+    elf[4] = 2;
+    elf[5] = 1;
+    elf[18] = 183; // aarch64
+    std::fs::write(ctx.roots.proc.join("self/exe"), &elf).unwrap();
+    let report = megafetch_core::collect::collect(&ctx);
+    assert_eq!(report.kernel.architecture.value.as_deref(), Some("aarch64"));
+}
