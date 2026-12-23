@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use crate::model::{Conflict, Field, Level, Provenance};
-use crate::probe::{read_to_string, Context};
+use crate::probe::{read_to_string_meta, truncation_limit, Context};
 use crate::report::CpuInfo;
 
 pub struct CpuResult {
@@ -14,22 +14,24 @@ pub fn collect(ctx: &Context) -> CpuResult {
     let cpuinfo_path = proc.join("cpuinfo");
     let status_path = proc.join("self/status");
 
-    let cpuinfo = read_to_string(&cpuinfo_path);
-    let status = read_to_string(&status_path);
+    let cpuinfo = read_to_string_meta(&cpuinfo_path);
+    let status = read_to_string_meta(&status_path);
+    let cpuinfo_truncated = cpuinfo.as_ref().map(|r| r.truncated).unwrap_or(false);
+    let status_truncated = status.as_ref().map(|r| r.truncated).unwrap_or(false);
 
     let model = cpuinfo
         .as_ref()
         .ok()
-        .and_then(|s| parse_cpu_model(s))
+        .and_then(|s| parse_cpu_model(&s.text))
         .map(|m| {
-            Field::known(
-                m,
-                Level::Lu,
-                Provenance::new(
-                    cpuinfo_path.to_string_lossy(),
-                    "lecture /proc/cpuinfo model name",
-                ),
-            )
+            let mut p = Provenance::new(
+                cpuinfo_path.to_string_lossy(),
+                "lecture /proc/cpuinfo model name",
+            );
+            if cpuinfo_truncated {
+                p = p.with_limit(truncation_limit());
+            }
+            Field::known(m, Level::Lu, p)
         })
         .unwrap_or_else(|| {
             Field::unknown(
@@ -50,11 +52,11 @@ pub fn collect(ctx: &Context) -> CpuResult {
     let cpuinfo_count = cpuinfo
         .as_ref()
         .ok()
-        .and_then(|s| count_cpuinfo_processors(s));
+        .and_then(|s| count_cpuinfo_processors(&s.text));
     let affinity_list = status
         .as_ref()
         .ok()
-        .and_then(|s| parse_status_field(s, "Cpus_allowed_list"));
+        .and_then(|s| parse_status_field(&s.text, "Cpus_allowed_list"));
     let affinity_count = affinity_list.as_ref().and_then(|s| count_cpuset(s));
 
     let (affinity_allowed_count, mut conflicts) = resolve_cores(
@@ -66,14 +68,16 @@ pub fn collect(ctx: &Context) -> CpuResult {
     );
 
     let affinity = match affinity_list {
-        Some(v) => Field::known(
-            v,
-            Level::Lu,
-            Provenance::new(
+        Some(v) => {
+            let mut p = Provenance::new(
                 status_path.to_string_lossy(),
                 "lecture /proc/self/status Cpus_allowed_list",
-            ),
-        ),
+            );
+            if status_truncated {
+                p = p.with_limit(truncation_limit());
+            }
+            Field::known(v, Level::Lu, p)
+        }
         None => Field::unknown(
             Provenance::new(
                 status_path.to_string_lossy(),

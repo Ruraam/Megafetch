@@ -336,14 +336,50 @@ fn non_utf8_env_does_not_panic() {
 }
 
 #[test]
+fn bounded_read_truncation_is_structured_not_in_value() {
+    let root = tmpdir("bounded-structured");
+    let roots = Roots::from_root(&root);
+    let p = roots.proc.join("cpuinfo");
+    // > 256 KiB
+    let big = "processor\t: 0\nmodel name\t: Test CPU\n".repeat(20000);
+    write(&p, &big);
+    let rt = megafetch_core::probe::read_to_string_meta(&p).expect("read");
+    assert!(rt.truncated);
+    assert!(
+        !rt.text.contains("[TRONQUÉ"),
+        "marker must not be in content"
+    );
+    // field provenance must carry truncation limit
+    let (_root2, ctx) = base_fixture("bounded-field");
+    write(&ctx.roots.proc.join("cpuinfo"), &big);
+    let report = megafetch_core::collect::collect(&ctx);
+    let model = &report.cpu.model;
+    let val = model.value.as_deref().unwrap_or("");
+    assert!(!val.contains("[TRONQUÉ"), "value must not contain marker");
+    assert!(
+        model
+            .provenance
+            .limits
+            .iter()
+            .any(|l| l.contains("truncated=true")),
+        "truncation limit missing: {:?}",
+        model.provenance.limits
+    );
+}
+
+#[test]
 fn bounded_read_truncates_large_file() {
+    // Conservé (nom 1-ter) : comportement corrigé 1-quater (pas de marqueur dans le contenu).
     let root = tmpdir("bounded");
     let roots = Roots::from_root(&root);
     let p = roots.proc.join("cpuinfo");
-    // larger than 256 KiB cap
     let big = "processor\t: 0\nmodel name\t: X\n".repeat(20000);
     write(&p, &big);
-    let s = megafetch_core::probe::read_to_string(&p).expect("read");
-    assert!(s.len() <= 256 * 1024 + 64, "should be capped");
-    assert!(s.contains("TRONQUÉ"), "truncation must be signaled");
+    let rt = megafetch_core::probe::read_to_string_meta(&p).expect("read");
+    assert!(rt.truncated);
+    assert!(rt.text.len() <= 256 * 1024);
+    assert!(
+        !rt.text.contains("[TRONQUÉ"),
+        "marker must not be in content"
+    );
 }

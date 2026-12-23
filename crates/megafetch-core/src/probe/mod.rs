@@ -118,10 +118,16 @@ impl Context {
     }
 }
 
-/// Plafond explicite par lecture (robustesse, point lot 1-ter).
+/// Plafond explicite par lecture (robustesse, lot 1-ter/1-quater).
 pub const MAX_READ_BYTES: usize = 256 * 1024;
 
-pub fn read_to_string(path: &Path) -> Result<String, String> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadText {
+    pub text: String,
+    pub truncated: bool,
+}
+
+pub fn read_to_string_meta(path: &Path) -> Result<ReadText, String> {
     use std::io::Read;
     let f = fs::File::open(path).map_err(|e| format!("{}: {}", path.display(), e))?;
     let mut buf = Vec::new();
@@ -133,15 +139,34 @@ pub fn read_to_string(path: &Path) -> Result<String, String> {
     if truncated {
         buf.truncate(MAX_READ_BYTES);
     }
-    let mut s = String::from_utf8_lossy(&buf).into_owned();
-    if truncated {
-        s.push_str("\n[TRONQUÉ: lecture plafonnée à 256 KiB]");
-    }
-    Ok(s)
+    let text = String::from_utf8_lossy(&buf).into_owned();
+    Ok(ReadText { text, truncated })
+}
+
+pub fn read_to_string(path: &Path) -> Result<String, String> {
+    read_to_string_meta(path).map(|r| r.text)
+}
+
+pub fn truncation_limit() -> String {
+    format!(
+        "lecture plafonnée à {} KiB (truncated=true)",
+        MAX_READ_BYTES / 1024
+    )
 }
 
 pub fn read_to_string_trim(path: &Path) -> Result<String, String> {
     read_to_string(path).map(|s| s.trim_end_matches('\n').trim_end_matches('\r').to_string())
+}
+
+pub fn read_to_string_trim_meta(path: &Path) -> Result<ReadText, String> {
+    read_to_string_meta(path).map(|mut r| {
+        r.text = r
+            .text
+            .trim_end_matches('\n')
+            .trim_end_matches('\r')
+            .to_string();
+        r
+    })
 }
 
 pub fn read_link(path: &Path) -> Result<String, String> {

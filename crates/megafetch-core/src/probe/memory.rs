@@ -1,13 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use crate::model::{Field, Level, Provenance};
-use crate::probe::{read_to_string, read_to_string_trim, Context};
+use crate::probe::{
+    read_to_string, read_to_string_meta, read_to_string_trim, truncation_limit, Context,
+};
 use crate::report::MemoryInfo;
 
 pub fn collect(ctx: &Context) -> MemoryInfo {
     let proc = &ctx.roots.proc;
     let meminfo_path = proc.join("meminfo");
-    let meminfo = read_to_string(&meminfo_path);
+    let meminfo_r = read_to_string_meta(&meminfo_path);
+    let meminfo_truncated = meminfo_r.as_ref().map(|r| r.truncated).unwrap_or(false);
+    let meminfo = meminfo_r.map(|r| r.text);
 
     let (total, available) = match &meminfo {
         Ok(s) => (
@@ -41,14 +45,16 @@ pub fn collect(ctx: &Context) -> MemoryInfo {
         ),
     };
     let available_field = match available {
-        Some(v) => Field::known(
-            v,
-            Level::Lu,
-            Provenance::new(
+        Some(v) => {
+            let mut p = Provenance::new(
                 meminfo_path.to_string_lossy(),
                 "lecture /proc/meminfo MemAvailable/MemFree",
-            ),
-        ),
+            );
+            if meminfo_truncated {
+                p = p.with_limit(truncation_limit());
+            }
+            Field::known(v, Level::Lu, p)
+        }
         None => Field::unknown(
             Provenance::new(
                 meminfo_path.to_string_lossy(),

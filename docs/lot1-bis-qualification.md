@@ -76,3 +76,12 @@ Arbitrage Rom: maintien unsafe validé sous gardes ABI strictes.
 - **Parent/historique**: le commit lot 1 est `0376c70` (hash réel git) ; un rapport intermédiaire avait cité `1efc79a` par erreur de transcription — corrigé ici.
 
 Mesures et hash finaux: voir rapport de livraison lot 1-ter.
+
+## Lot 1-quater (réserves mineures)
+
+- **Troncature structurée**: `read_to_string_meta()` retourne `{text, truncated}` sans marqueur dans le contenu. `truncation_limit()` ajoute `lecture plafonnée à 256 KiB (truncated=true)` dans la provenance du champ concerné. Aucune valeur observée ne contient le marqueur. Tests: `bounded_read_truncation_is_structured_not_in_value`, `bounded_read_truncates_large_file` (nom conservé, corps corrigé).
+- **A/B collecte (même session, alterné, warmup 2, 10 runs chacun)**:
+  - `5868472` (lot 1-bis): collect_us median=`2399`, min=`2334`, max=`2873` (all=`2334,2335,2384,2394,2404,2425,2873,2411,2399,2340`)
+  - `a8d9fdf`/1-quater candidat: collect_us median=`2111`, min=`2013`, max=`2215` (all=`2178,2059,2215,2073,2143,2013,2078,2111,2066,2127`), render_us ~`42-46`
+  - Conclusion: pas de régression démontrée sur A/B alterné ; la mesure 10,5 ms rapportée au lot 1-ter était une variance d'environnement/session (pas reproductible en A/B). Aucune optimisation appliquée.
+- **Qualification Termux/UML/i7-860**: toujours non exécutée.
