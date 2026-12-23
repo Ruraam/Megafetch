@@ -185,6 +185,7 @@ pub fn render(report: &Report, allowlist: Option<&[String]>, budget: usize) -> S
     let mut out = String::new();
     let marker = "[TRONQUÉ: budget atteint]\n";
     for line in &lines {
+        let line = crate::render::sanitize_text(line);
         let needed = line.len() + 1; // +\n
         if out.len() + needed > budget {
             // try to fit marker
@@ -197,7 +198,7 @@ pub fn render(report: &Report, allowlist: Option<&[String]>, budget: usize) -> S
             }
             return out;
         }
-        out.push_str(line);
+        out.push_str(&line);
         out.push('\n');
     }
     // ensure we end within budget (we do). If budget is extremely small, still return what fits.

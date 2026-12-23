@@ -85,10 +85,21 @@ fn collect_hostname(ctx: &Context, conflicts: &mut Vec<Conflict>) -> Field<Strin
             Provenance::new("env:HOSTNAME", "variable d'environnement HOSTNAME")
                 .with_limit("hostname noyau illisible; valeur déclarée uniquement"),
         ),
-        (None, None) => Field::unknown(
-            Provenance::new(proc_path.to_string_lossy(), "lecture hostname")
-                .with_limit("ni /proc/sys/kernel/hostname ni $HOSTNAME disponibles"),
-        ),
+        (None, None) => {
+            // Repli syscall uname(2) nodename / gethostname sans sous-processus.
+            if let Some(name) = crate::probe::os::uname_hostname_fallback() {
+                return Field::known(
+                    name,
+                    Level::Lu,
+                    Provenance::new("syscall:uname", "appel système uname(2) nodename (repli procfs/env absent)")
+                        .with_limit("hostname noyau lu via uname(2) car /proc/sys/kernel/hostname et $HOSTNAME indisponibles"),
+                );
+            }
+            Field::unknown(
+                Provenance::new(proc_path.to_string_lossy(), "lecture hostname")
+                    .with_limit("ni /proc/sys/kernel/hostname ni $HOSTNAME disponibles; repli uname(2) indisponible"),
+            )
+        }
     }
 }
 

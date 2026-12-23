@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use crate::model::{Candidate, Conflict, Field, Level, Provenance};
+use crate::model::{Conflict, Field, Level, Provenance};
 use crate::probe::{read_to_string, Context};
 use crate::report::CpuInfo;
 
@@ -185,60 +185,31 @@ fn resolve_cores(
     affinity_list: Option<&str>,
     status_source: &str,
 ) -> (Field<u32>, Vec<Conflict>) {
-    let mut conflicts = Vec::new();
+    let conflicts = Vec::new();
     match (cpuinfo_count, affinity_count) {
-        (Some(c), Some(a)) if c != a => {
-            // Spec example: real conflict (sched_getaffinity vs /proc/cpuinfo).
-            // We report both candidates; no silent arbitration. Field value = None + conflict.
-            conflicts.push(Conflict {
-                field: "cpu.cores_visible".into(),
-                candidates: vec![
-                    Candidate {
-                        value: c.to_string(),
-                        level: Level::Lu,
-                        source: cpuinfo_source.to_string(),
-                        method: "comptage des entrées processor dans /proc/cpuinfo".into(),
-                        freshness: "collecte".into(),
-                        limits: vec!["nombre de processeurs listés par cpuinfo".into()],
-                    },
-                    Candidate {
-                        value: a.to_string(),
-                        level: Level::Lu,
-                        source: status_source.to_string(),
-                        method: format!("comptage Cpus_allowed_list{} (affinité)", affinity_list.map(|s| format!("={s}")).unwrap_or_default()),
-                        freshness: "collecte".into(),
-                        limits: vec!["affinité du processus courant (peut être plus restreinte que le CPU physique)".into()],
-                    },
-                ],
-                note: "comptage cpuinfo et affinité du processus divergent ; les deux valeurs sont rapportées sans arbitrage".into(),
-            });
-            let p = Provenance::new(status_source, "cpuinfo vs affinité")
-                .with_limit("conflit: voir champs conflicts");
-            (Field::unknown(p), conflicts)
-        }
         (Some(c), Some(a)) => {
-            // equal: pas de conflit, les deux sources concordent.
-            let _ = a;
-            (
-                Field::known(
-                    c,
-                    Level::Lu,
-                    Provenance::new(
-                        status_source,
-                        "Cpus_allowed_list (cohérent avec /proc/cpuinfo)",
-                    ),
-                ),
-                conflicts,
-            )
-        }
-        (None, Some(a)) => (
-            Field::known(
+            // Différence de périmètre, PAS un conflit: cpuinfo expose les CPU du système visibles,
+            // l'affinité restreint ce que le processus courant peut utiliser.
+            let mut p = Provenance::new(
+                status_source,
+                "comptage Cpus_allowed_list (affinité du processus courant)",
+            );
+            p = p.with_limit(format!(
+                "périmètre processus: {} CPU autorisé(s) par affinité (Cpus_allowed_list={}); \
+                 /proc/cpuinfo expose {} entrée(s) processeur (périmètre système visible) — différence de périmètre, pas un conflit",
                 a,
-                Level::Lu,
-                Provenance::new(status_source, "comptage Cpus_allowed_list"),
-            ),
-            conflicts,
-        ),
+                affinity_list.unwrap_or("?"),
+                c
+            ));
+            (Field::known(a, Level::Lu, p), conflicts)
+        }
+        (None, Some(a)) => {
+            let mut p = Provenance::new(status_source, "comptage Cpus_allowed_list");
+            if let Some(list) = affinity_list {
+                p = p.with_limit(format!("Cpus_allowed_list={list}"));
+            }
+            (Field::known(a, Level::Lu, p), conflicts)
+        }
         (Some(c), None) => (
             Field::known(
                 c,
@@ -246,7 +217,8 @@ fn resolve_cores(
                 Provenance::new(
                     cpuinfo_source,
                     "comptage des entrées processor dans /proc/cpuinfo",
-                ),
+                )
+                .with_limit("affinité non lisible; comptage cpuinfo uniquement"),
             ),
             conflicts,
         ),
@@ -277,5 +249,32 @@ mod tests {
             parse_cpu_model(s).as_deref(),
             Some("Intel(R) Core(TM) i7-860")
         );
+    }
+
+    #[test]
+    fn cpuinfo_vs_affinity_is_perimeter_difference_not_conflict() {
+        // /proc/cpuinfo expose 10 CPU, affinité autorise seulement CPU 9 (1 cœur).
+        // C'est une différence de périmètre, PAS un conflit.
+        let (field, conflicts) = resolve_cores(
+            Some(10),
+            "/proc/cpuinfo",
+            Some(1),
+            Some("9"),
+            "/proc/self/status",
+        );
+        assert!(
+            conflicts.is_empty(),
+            "ne doit pas produire de conflit: {:?}",
+            conflicts
+        );
+        assert_eq!(field.value, Some(1));
+        assert_eq!(field.level, Level::Lu);
+        let limits = field.provenance.limits.join(" ");
+        assert!(
+            limits.contains("périmètre"),
+            "la limite doit expliquer le périmètre: {limits}"
+        );
+        assert!(limits.contains("10"), "doit mentionner cpuinfo: {limits}");
+        assert!(limits.contains("1"), "doit mentionner affinité: {limits}");
     }
 }

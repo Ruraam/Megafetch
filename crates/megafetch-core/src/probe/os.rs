@@ -7,7 +7,7 @@ use crate::report::{KernelInfo, SystemInfo};
 pub fn collect_system(ctx: &Context) -> SystemInfo {
     let os_release_path = ctx.roots.etc.join("os-release");
     let content = read_to_string(&os_release_path)
-        .or_else(|_| read_to_string(&ctx.roots.usr_lib_os_release()));
+        .or_else(|_| read_to_string(&ctx.roots.root.join("usr/lib/os-release")));
     match content {
         Ok(text) => {
             let map = parse_os_release(&text);
@@ -52,6 +52,13 @@ pub fn collect_kernel(ctx: &Context) -> KernelInfo {
     let osrelease = read_to_string_trim(&proc.join("sys/kernel/osrelease"));
     let version = read_to_string_trim(&proc.join("sys/kernel/version"));
 
+    // Repli syscall uname(2) si procfs refusé (dégradation honnête, cas PRoot observé).
+    let uname_fb = if ostype.is_err() || osrelease.is_err() || version.is_err() {
+        uname_syscall()
+    } else {
+        None
+    };
+
     let name = match ostype {
         Ok(v) => Field::known(
             v,
@@ -63,15 +70,26 @@ pub fn collect_kernel(ctx: &Context) -> KernelInfo {
                 "lecture procfs",
             ),
         ),
-        Err(e) => Field::unknown(
-            Provenance::new(
-                proc.join("sys/kernel/ostype")
-                    .to_string_lossy()
-                    .into_owned(),
-                "lecture procfs",
-            )
-            .with_limit(e),
-        ),
+        Err(e) => match uname_fb.as_ref().and_then(|u| u.sysname.clone()) {
+            Some(v) => Field::known(
+                v,
+                crate::model::Level::Lu,
+                Provenance::new(
+                    "syscall:uname",
+                    "appel système uname(2) (repli procfs refusé)",
+                )
+                .with_limit(format!("procfs refusé: {e}")),
+            ),
+            None => Field::unknown(
+                Provenance::new(
+                    proc.join("sys/kernel/ostype")
+                        .to_string_lossy()
+                        .into_owned(),
+                    "lecture procfs",
+                )
+                .with_limit(format!("{e}; repli uname(2) indisponible")),
+            ),
+        },
     };
     let release = match osrelease {
         Ok(v) => Field::known(
@@ -84,15 +102,26 @@ pub fn collect_kernel(ctx: &Context) -> KernelInfo {
                 "lecture procfs",
             ),
         ),
-        Err(e) => Field::unknown(
-            Provenance::new(
-                proc.join("sys/kernel/osrelease")
-                    .to_string_lossy()
-                    .into_owned(),
-                "lecture procfs",
-            )
-            .with_limit(e),
-        ),
+        Err(e) => match uname_fb.as_ref().and_then(|u| u.release.clone()) {
+            Some(v) => Field::known(
+                v,
+                crate::model::Level::Lu,
+                Provenance::new(
+                    "syscall:uname",
+                    "appel système uname(2) (repli procfs refusé)",
+                )
+                .with_limit(format!("procfs refusé: {e}")),
+            ),
+            None => Field::unknown(
+                Provenance::new(
+                    proc.join("sys/kernel/osrelease")
+                        .to_string_lossy()
+                        .into_owned(),
+                    "lecture procfs",
+                )
+                .with_limit(format!("{e}; repli uname(2) indisponible")),
+            ),
+        },
     };
     let kversion = match version {
         Ok(v) => Field::known(
@@ -105,18 +134,29 @@ pub fn collect_kernel(ctx: &Context) -> KernelInfo {
                 "lecture procfs",
             ),
         ),
-        Err(e) => Field::unknown(
-            Provenance::new(
-                proc.join("sys/kernel/version")
-                    .to_string_lossy()
-                    .into_owned(),
-                "lecture procfs",
-            )
-            .with_limit(e),
-        ),
+        Err(e) => match uname_fb.as_ref().and_then(|u| u.version.clone()) {
+            Some(v) => Field::known(
+                v,
+                crate::model::Level::Lu,
+                Provenance::new(
+                    "syscall:uname",
+                    "appel système uname(2) (repli procfs refusé)",
+                )
+                .with_limit(format!("procfs refusé: {e}")),
+            ),
+            None => Field::unknown(
+                Provenance::new(
+                    proc.join("sys/kernel/version")
+                        .to_string_lossy()
+                        .into_owned(),
+                    "lecture procfs",
+                )
+                .with_limit(format!("{e}; repli uname(2) indisponible")),
+            ),
+        },
     };
 
-    let arch = detect_arch(ctx);
+    let arch = detect_arch(ctx, uname_fb.as_ref().and_then(|u| u.machine.clone()));
 
     KernelInfo {
         name,
@@ -126,7 +166,7 @@ pub fn collect_kernel(ctx: &Context) -> KernelInfo {
     }
 }
 
-fn detect_arch(ctx: &Context) -> Field<String> {
+fn detect_arch(ctx: &Context, uname_machine: Option<String>) -> Field<String> {
     // Prefer reading ELF header of /proc/self/exe (no subprocess, no unsafe).
     let exe = ctx.roots.proc.join("self/exe");
     if let Ok(bytes) = std::fs::read(&exe) {
@@ -141,6 +181,15 @@ fn detect_arch(ctx: &Context) -> Field<String> {
                 .with_limit("architecture du binaire courant, pas forcément celle du noyau hôte"),
             );
         }
+    }
+    // Fallback uname(2) machine (syscall) si fourni.
+    if let Some(machine) = uname_machine {
+        return Field::known(
+            machine,
+            crate::model::Level::Lu,
+            Provenance::new("syscall:uname", "appel système uname(2) champ machine")
+                .with_limit("architecture rapportée par le noyau via uname(2)"),
+        );
     }
     // Fallback compile-time.
     let arch = std::env::consts::ARCH.to_string();
@@ -198,15 +247,63 @@ fn field_from_option(val: Option<String>, source: &str, method: &str) -> Field<S
     }
 }
 
-// helper trait-like access
-trait RootsExt {
-    fn usr_lib_os_release(&self) -> std::path::PathBuf;
+#[derive(Clone, Debug)]
+struct UnameData {
+    sysname: Option<String>,
+    nodename: Option<String>,
+    release: Option<String>,
+    version: Option<String>,
+    machine: Option<String>,
 }
-impl RootsExt for crate::probe::Roots {
-    fn usr_lib_os_release(&self) -> std::path::PathBuf {
-        // /usr/lib/os-release relative to root
-        self.root.join("usr/lib/os-release")
+
+#[repr(C)]
+struct UtsName {
+    // Linux: 6 champs x 65 octets (UTSNAME_LENGTH=65 sur Linux).
+    // Limite ABI: vérifié cible Linux aarch64/x86_64 glibc; non revendiqué hors Linux ciblé.
+    sysname: [u8; 65],
+    nodename: [u8; 65],
+    release: [u8; 65],
+    version: [u8; 65],
+    machine: [u8; 65],
+    domainname: [u8; 65],
+}
+
+extern "C" {
+    fn uname(buf: *mut UtsName) -> std::os::raw::c_int;
+}
+
+fn cstr_from_buf(buf: &[u8]) -> Option<String> {
+    let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+    let s = String::from_utf8_lossy(&buf[..end]).trim().to_string();
+    if s.is_empty() {
+        None
+    } else {
+        Some(s)
     }
+}
+
+fn uname_syscall() -> Option<UnameData> {
+    // JUSTIFICATION UNSAFE (écrite, lot 1-bis point 1/7) — maintien soumis à validation explicite de Rom.
+    // But: repli quand /proc/sys/kernel/* est illisible (cas observé en PRoot), sans sous-processus.
+    // Alternative sûre: aucune API std; /proc tenté en premier. gethostname/uname = FFI libc.
+    // Périmètre: 1 appel uname(2), buffer local valide, aucune écriture hors buffer.
+    // ABI: struct utsname Linux 6x65 octets sur Linux glibc/musl aarch64/x86_64; non revendiqué hors Linux ciblé.
+    let mut buf: UtsName = unsafe { std::mem::zeroed() };
+    let rc = unsafe { uname(&mut buf as *mut UtsName) };
+    if rc != 0 {
+        return None;
+    }
+    Some(UnameData {
+        sysname: cstr_from_buf(&buf.sysname),
+        nodename: cstr_from_buf(&buf.nodename),
+        release: cstr_from_buf(&buf.release),
+        version: cstr_from_buf(&buf.version),
+        machine: cstr_from_buf(&buf.machine),
+    })
+}
+
+pub fn uname_hostname_fallback() -> Option<String> {
+    uname_syscall().and_then(|u| u.nodename)
 }
 
 #[cfg(test)]

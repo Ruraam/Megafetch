@@ -140,3 +140,101 @@ fn ai_contains_proof_levels() {
     );
     assert!(out.contains("sobriety.subprocess_count=0"));
 }
+
+#[test]
+fn terminal_control_sequences_are_neutralized() {
+    let mut ctx = fixture_ctx("sanitize");
+    // inject control sequences into env-derived fields
+    ctx.env = Env::from_pairs(vec![
+        ("USER", "alice\x1b[31mBAD\x07"),
+        ("SHELL", "/bin/bash"),
+        ("TERM", "xterm\x1b]0;evil\x07"),
+        ("HOSTNAME", "host\nFAKE: injected"),
+    ]);
+    let report = megafetch_core::collect::collect(&ctx);
+    let term = megafetch_cli::render::terminal::render(&report, None);
+    assert!(!term.contains("\x1b[31m"));
+    assert!(!term.contains("\x07"));
+    assert!(!term.contains("FAKE: injected\nFAKE")); // no injected line break from value
+    assert!(term.contains("\\x1b") || term.contains("\\x07") || term.contains("\\x0a"));
+
+    let ai = megafetch_cli::render::ai::render(&report, None, 4000);
+    assert!(!ai.contains("\x1b[31m"));
+    assert!(!ai.contains("\x07"));
+}
+
+#[test]
+fn redact_allowlist_in_all_renders() {
+    let ctx = fixture_ctx("redact-all");
+    let mut report = megafetch_core::collect::collect(&ctx);
+    let allow = vec![
+        F::KERNEL_RELEASE.to_string(),
+        F::SOBRIETY.to_string(),
+        F::ENVELOPE.to_string(),
+    ];
+    report.envelope.redaction = megafetch_core::model::RedactionState::allowlist(allow.clone());
+    let a = Some(allow.as_slice());
+
+    let json = megafetch_cli::render::json::render(&report, a);
+    let term = megafetch_cli::render::terminal::render(&report, a);
+    let ai = megafetch_cli::render::ai::render(&report, a, 4000);
+
+    for out in [&json, &term, &ai] {
+        assert!(!out.contains("testhost"), "hostname leaked: {out}");
+        assert!(!out.contains("alice"), "user leaked: {out}");
+        assert!(!out.contains("TestOS"), "os leaked: {out}");
+        assert!(!out.contains("xterm"), "terminal leaked: {out}");
+    }
+    // allowed kernel release is present (value is 6.8.0-test in fixture; may be unknown on this real env? no we use fixture)
+    assert!(json.contains("6.8.0-test"));
+}
+
+#[test]
+fn json_is_valid_unicode_and_parseable_structure() {
+    let ctx = fixture_ctx("jsonvalid");
+    let mut ctx = ctx;
+    ctx.env = Env::from_pairs(vec![
+        ("USER", "éléphant 🐘"),
+        ("SHELL", "/bin/bash"),
+        ("TERM", "xterm"),
+        ("HOSTNAME", "hôte"),
+    ]);
+    let report = megafetch_core::collect::collect(&ctx);
+    let json = megafetch_cli::render::json::render(&report, None);
+    // valid UTF-8 (String guarantees) and contains the unicode
+    assert!(json.contains("éléphant"));
+    assert!(json.contains("hôte"));
+    // basic structural validity: balanced braces/brackets
+    let mut stack: Vec<char> = Vec::new();
+    let mut in_str = false;
+    let mut esc = false;
+    for ch in json.chars() {
+        if in_str {
+            if esc {
+                esc = false;
+                continue;
+            }
+            if ch == '\\' {
+                esc = true;
+                continue;
+            }
+            if ch == '"' {
+                in_str = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_str = true,
+            '{' | '[' => stack.push(ch),
+            '}' => {
+                assert_eq!(stack.pop(), Some('{'));
+            }
+            ']' => {
+                assert_eq!(stack.pop(), Some('['));
+            }
+            _ => {}
+        }
+    }
+    assert!(stack.is_empty());
+    assert!(!in_str);
+}

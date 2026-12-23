@@ -1,0 +1,65 @@
+# MegaFetch — Lot 1-bis (qualification / corrections)
+
+Statut: travail local, non publié. Commit final lot 1-bis: voir `git log -1`.
+
+## Périmètre
+Corrections et qualification du lot 1 uniquement. Aucune fonctionnalité lot 2-4.
+
+## Corrections appliquées (retour SubQ/Muse)
+1. **Unsafe/statvfs (point 1)** — justification détaillée ajoutée dans le code.
+   - But: taille/espace libre du FS du périmètre courant sans sous-processus.
+   - Alternative sûre: aucune API std stable pour statvfs/statfs; /proc ne fournit pas ces tailles.
+   - Périmètre: 1 appel FFI `statvfs(3)`, pointeurs valides (`CString` NUL-terminé, buffer local zéro-initialisé).
+   - ABI: `struct statvfs` Linux (champs c_ulong/u64) vérifié par usage sur aarch64 Linux glibc (cet environnement). **Non revendiqué portable hors Linux ciblé (bionic/musl/32-bit: layout potentiellement différent).**
+   - Maintien soumis à validation explicite de Rom.
+2. **Repli uname(2) (point 7)** — ajouté pour noyau/hostname quand procfs refusé (cas observé en PRoot).
+   - Même classe FFI/unsafe, justification écrite dans le code, maintien soumis à validation explicite de Rom.
+   - ABI: `struct utsname` Linux 6×65 octets (Linux glibc/musl aarch64/x86_64). Non revendiqué hors Linux ciblé.
+   - gethostname non ajouté séparément: `uname().nodename` couvre le besoin; absence de gethostname justifiée par redondance.
+3. **CPU périmètre (point 2)** — différence cpuinfo/affinité traitée comme **différence de périmètre**, pas un conflit. `cpu.cores_visible` = CPU autorisés par affinité (périmètre processus), avec limite mentionnant le comptage cpuinfo. Test permanent ajouté.
+4. **Robustesse (point 5)** — tests entrées malformées/tronquées/volumineuses, neutralisation séquences de contrôle terminal (C0/DEL/ESC) dans rendus terminal/AI, JSON valide UTF-8/structure équilibrée, allowlist fail-closed vérifiée sur JSON/terminal/AI.
+5. **Mesures (point 3)** — voir section mesures.
+
+## Mesures brutes (cet environnement)
+Environnement observé (auto-rapporté): Linux aarch64, Debian GNU/Linux 13 (trixie) sous PRoot (interception ptrace), /proc/sys/kernel/* illisible (Permission denied) — replis uname(2) actifs.
+
+Binaire release (`cargo build --release`, stripped, LTO, panic=abort):
+- Taille: 592224 octets
+- SHA-256: `e2fab1f9dcfc3c23f7f132e9af052885994bdc394bc473a1adf6c26afa5323c9`
+- `file`: ELF 64-bit LSB pie executable, ARM aarch64, dynamically linked, for GNU/Linux 3.7.0, stripped
+- `ldd`: linux-vdso, `/usr/local/lib/libfastpath.so` (spécifique environnement), `libgcc_s.so.1`, `libc.so.6`, `ld-linux-aarch64.so.1`
+- Aucune indépendance vis-à-vis de libc revendiquée.
+
+Exécutions (5 runs, `megafetch --json`, release):
+- `sobriety.exec_time_us` (collecte, horloge monotone dans le processus): `1947, 1716, 1793, 1780, 1750` (médiane 1780 µs, pire 1947 µs)
+- `wall_us` total process (Python subprocess, inclut startup+render+stdio): `27248, 4788, 4642, 4726, 4936` (1er run plus froid; runs suivants ~4.6-4.9 ms)
+- `sobriety.rss_kib` (VmRSS instantané /proc/self/status): `1740` KiB constant sur les 5 runs
+- `sobriety.subprocess_count`: `0` sur les 5 runs
+- RSS max (getrusage RUSAGE_CHILDREN, Python, KiB Linux): `9696` KiB — **limite méthode**: mesure côté parent Python, sémantique maxrss enfants cumulative/plateforme; non équivalente au pic RSS autonome du binaire. VmRSS instantané = 1740 KiB.
+
+Vérification sous-processus:
+- Preuve structurelle: `grep` ne trouve `Command` que dans commentaires de preuve (aucun `std::process::Command` dans le chemin de collecte).
+- Preuve runtime indépendante (strace execve): **non exécutée** (strace absent dans cet environnement). Limite rapportée.
+
+## Qualification matérielle (point 4)
+- Aarch64 Debian PRoot (cet environnement): exécuté (smoke + mesures + tests).
+- Termux: non exécuté ici.
+- Debian UML: non exécuté ici.
+- Debian x86-64 i7-860: non exécuté ici.
+Aucune validation non exécutée n'est revendiquée.
+
+## Limites connues
+- Binaire lié dynamiquement à libc/libgcc_s (+ libfastpath.so spécifique env).
+- 2 FFI unsafe (statvfs, uname) — justification écrite, maintien soumis à validation explicite de Rom.
+- ABI struct statvfs/utsname: vérifié Linux aarch64/x86_64 glibc; pas revendiqué pour bionic/musl/32-bit.
+- RSS max autonome non mesuré par outil externe indépendant (strace/time absents); VmRSS instantané seulement.
+- Collecte/rendu: temps collecte mesuré en interne; temps rendu non isolé par compteur interne (approximation wall-collect inclut startup).
+- Pas de replis gethostname séparé (uname nodename suffit) ni sethostname.
+- Détection PRoot: indices env/proc/maps; TracerPid seul ignoré (faible).
+
+## Commandes qualification (lot 1-bis)
+- `cargo fmt --all -- --check` : OK
+- `cargo clippy --workspace --all-targets -- -D warnings` : OK
+- `cargo test --workspace` : OK (25 tests: 5 unit core + 13 integration core + 7 integration cli)
+- `cargo test --workspace --release` : OK
+- `cargo build --release` : OK

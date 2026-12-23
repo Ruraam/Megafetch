@@ -94,7 +94,7 @@ fn os_release_and_uname_no_conflict() {
 
 #[test]
 fn perimeter_difference_not_conflict() {
-    let (root, mut ctx) = base_fixture("perimeter");
+    let (root, ctx) = base_fixture("perimeter");
     write(&ctx.roots.sys.join("fs/cgroup/memory.max"), "1073741824\n"); // 1 GiB
     write(&ctx.roots.proc.join("self/cgroup"), "0::/\n");
     let report = megafetch_core::collect::collect(&ctx);
@@ -153,7 +153,7 @@ fn visibility_boundary_present() {
 
 #[test]
 fn absent_field_is_unknown_with_reason() {
-    let (root, mut ctx) = base_fixture("absent");
+    let (root, ctx) = base_fixture("absent");
     // remove os-release
     fs::remove_file(root.join("etc/os-release")).unwrap();
     // remove meminfo
@@ -224,7 +224,7 @@ fn detection_proot() {
 
 #[test]
 fn detection_uml() {
-    let (_root, mut ctx) = base_fixture("uml");
+    let (_root, ctx) = base_fixture("uml");
     write(
         &ctx.roots.proc.join("version"),
         "Linux version 6.8.0 (user@host) (gcc) #1 User Mode Linux\n",
@@ -257,4 +257,64 @@ fn detection_container() {
     write(&root.join(".dockerenv"), "");
     let report = megafetch_core::collect::collect(&ctx);
     assert!(report.graph.nodes.iter().any(|n| n.id == "env:container"));
+}
+
+#[test]
+fn malformed_and_truncated_inputs_do_not_panic() {
+    let (root, ctx) = base_fixture("malformed");
+    // malformed /proc/meminfo
+    write(
+        &ctx.roots.proc.join("meminfo"),
+        "MemTotal: not_a_number\nMemAvailable: \n\x00\x01garbage\n",
+    );
+    // truncated cpuinfo
+    write(
+        &ctx.roots.proc.join("cpuinfo"),
+        "processor\t: 0\nmodel name\t: ",
+    );
+    // malformed os-release
+    write(
+        &ctx.roots.etc.join("os-release"),
+        "THIS IS NOT KV\n=broken\nNOEQUALS\nNAME=\"unterminated\n",
+    );
+    // malformed uptime
+    write(&ctx.roots.proc.join("uptime"), "nan nope\n");
+    // malformed stat
+    write(
+        &ctx.roots.proc.join("self/status"),
+        "garbage\nUid:\t\nTracerPid:\tx\n",
+    );
+    // huge file (bounded read by std::fs::read_to_string still reads; but shouldn't panic)
+    let huge = "A".repeat(1024 * 256);
+    write(&ctx.roots.proc.join("version"), &huge);
+    let report = megafetch_core::collect::collect(&ctx);
+    // should produce a report, no panic; unknowns are acceptable
+    assert_eq!(report.sobriety.subprocess_count, 0);
+    let _ = root;
+}
+
+#[test]
+fn cpu_perimeter_difference_not_conflict_fixture() {
+    let (_root, ctx) = base_fixture("cpu-perimeter");
+    // cpuinfo exposes 4 CPUs but affinity allows only 1 (cpu 9 listed as single)
+    write(&ctx.roots.proc.join("cpuinfo"), "processor\t: 0\nmodel name\t: Test CPU\n\nprocessor\t: 1\nmodel name\t: Test CPU\n\nprocessor\t: 2\nmodel name\t: Test CPU\n\nprocessor\t: 3\nmodel name\t: Test CPU\n\n");
+    write(&ctx.roots.proc.join("self/status"), "Name:\tmegafetch\nUid:\t1000\t1000\t1000\t1000\nPPid:\t1\nTracerPid:\t0\nCpus_allowed_list:\t9\n");
+    let report = megafetch_core::collect::collect(&ctx);
+    assert!(
+        report
+            .conflicts
+            .iter()
+            .all(|c| c.field != "cpu.cores_visible"),
+        "affinité/cpuinfo est une différence de périmètre, pas un conflit: {:?}",
+        report.conflicts
+    );
+    assert_eq!(report.cpu.cores_visible.value, Some(1));
+    assert_eq!(report.cpu.cores_visible.level, Level::Lu);
+    assert!(report
+        .cpu
+        .cores_visible
+        .provenance
+        .limits
+        .iter()
+        .any(|l| l.contains("périmètre")));
 }

@@ -304,7 +304,7 @@ fn use_color() -> bool {
 }
 
 fn pushln(out: &mut String, s: &str) {
-    out.push_str(s);
+    out.push_str(&crate::render::sanitize_text(s));
     out.push('\n');
 }
 
