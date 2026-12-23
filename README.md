@@ -28,9 +28,16 @@ Ce n'est pas un fetch de plus :
 **Lot 1 (cœur stratigraphique) en cours d'audit** sur la branche `feat/lot1-core`
 (pas de fusion sur `main`, pas de release). Le code lot 1 implémente : sondes
 `/proc`/`/sys`/env/`statvfs` (0 sous-processus en collecte standard), modèle à
-provenance (`MESURÉ/LU/DÉCLARÉ/INCONNU`), graphe stratigraphique, conflits explicites,
-frontière de visibilité, autosobriété, rendus terminal/JSON/`--ai --budget`, `--redact`
-allowlist fail-closed.
+provenance (`MESURÉ/LU/DÉCLARÉ/INCONNU`) avec état explicite `connu/inconnu/conflit`,
+graphe stratigraphique multi-couches, conflits explicites, frontière de visibilité,
+autosobriété, rendus terminal/JSON/`--ai --budget`, `--redact` allowlist fail-closed.
+
+**Périmètre plateformes du lot 1** : Linux GNU, y compris Debian sous PRoot dans
+Termux (et environnements UML). **Termux natif (Bionic) n'est pas supporté par le
+lot 1** : c'est un sous-lot de qualification ultérieur. Sur Bionic, les FFI
+`statvfs`/`uname` sont désactivées (gardes ABI) et les champs concernés sont
+`INCONNU` avec la raison, sans activation par analogie. Aucune validation Termux
+n'a été exécutée à ce stade.
 
 Schéma JSON : [docs/schema-v1.md](docs/schema-v1.md). Qualification/limites :
 [docs/lot1-bis-qualification.md](docs/lot1-bis-qualification.md).

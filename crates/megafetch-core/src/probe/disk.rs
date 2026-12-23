@@ -7,17 +7,28 @@ use std::ffi::CString;
 use std::os::unix::ffi::OsStrExt;
 
 pub fn collect(ctx: &Context) -> DiskInfo {
+    // cwd en échec = INCONNU motivé, jamais "/" en LU.
+    if let Some(err) = &ctx.cwd_error {
+        let p = Provenance::new("syscall:getcwd", "répertoire courant du processus")
+            .with_limit(err.clone());
+        return DiskInfo {
+            scope_path: Field::unknown(p.clone()),
+            total_bytes: Field::unknown(p.clone()),
+            free_bytes: Field::unknown(p.clone()),
+            source: Field::unknown(p),
+        };
+    }
     let path = ctx.cwd.clone();
     let path_str = path.to_string_lossy().into_owned();
     let source = format!("statvfs:{}", path_str);
+    let cwd_prov = Provenance::new(
+        format!("syscall:getcwd -> {path_str}"),
+        "répertoire courant du processus (std::env::current_dir)",
+    );
 
     match statvfs_bytes(&path) {
         Some((total, free)) => DiskInfo {
-            scope_path: Field::known(
-                path_str,
-                Level::Lu,
-                Provenance::new("proc/self/cwd", "répertoire courant du processus"),
-            ),
+            scope_path: Field::known(path_str, Level::Lu, cwd_prov.clone()),
             total_bytes: Field::known(
                 total,
                 Level::Mesure,
@@ -51,11 +62,7 @@ pub fn collect(ctx: &Context) -> DiskInfo {
                 "FFI statvfs désactivé: ABI non prouvée (gardes: linux 64-bit aarch64/x86_64 uniquement; bionic/Termux non prouvé)".to_string()
             };
             DiskInfo {
-                scope_path: Field::known(
-                    path_str,
-                    Level::Lu,
-                    Provenance::new("proc/self/cwd", "répertoire courant du processus"),
-                ),
+                scope_path: Field::known(path_str, Level::Lu, cwd_prov.clone()),
                 total_bytes: Field::unknown(
                     Provenance::new(&source, "appel statvfs").with_limit(reason.clone()),
                 ),

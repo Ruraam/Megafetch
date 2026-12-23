@@ -13,12 +13,20 @@ pub fn render(report: &Report, allowlist: Option<&[String]>, budget: usize) -> S
 
     // strat path
     if is_allowed(allowlist, F::GRAPH) {
-        let path = report.graph.linearized_path();
+        let path = report.graph.linearized_tree();
         let names: Vec<String> = path
             .iter()
-            .map(|n| format!("{}:{}", n.kind.as_str(), n.label))
+            .map(|(d, n)| format!("{}{}:{}", "  ".repeat(*d), n.kind.as_str(), n.label))
             .collect();
-        lines.push(format!("strat={}", names.join(" -> ")));
+        lines.push(format!("strat=\n{}", names.join("\n")));
+        if !report.detections.is_empty() {
+            let dets: Vec<String> = report
+                .detections
+                .iter()
+                .map(|d| format!("{}[{}]", d.name, d.level.as_str()))
+                .collect();
+            lines.push(format!("detections={}", dets.join(",")));
+        }
     }
 
     push_str(
@@ -86,6 +94,13 @@ pub fn render(report: &Report, allowlist: Option<&[String]>, budget: usize) -> S
     );
     push_u64(
         &mut lines,
+        "mem.soft_limit_kib",
+        &report.memory.soft_limit_kib,
+        allowlist,
+        F::MEMORY_SOFT_LIMIT_KIB,
+    );
+    push_u64(
+        &mut lines,
         "disk.total_bytes",
         &report.disk.total_bytes,
         allowlist,
@@ -128,10 +143,17 @@ pub fn render(report: &Report, allowlist: Option<&[String]>, budget: usize) -> S
     );
     push_str(
         &mut lines,
-        "context.terminal",
-        &report.context.terminal,
+        "context.terminal_type",
+        &report.context.terminal_type,
         allowlist,
-        F::CONTEXT_TERMINAL,
+        F::CONTEXT_TERMINAL_TYPE,
+    );
+    push_str(
+        &mut lines,
+        "context.tty_path",
+        &report.context.tty_path,
+        allowlist,
+        F::CONTEXT_TTY_PATH,
     );
 
     if is_allowed(allowlist, F::CONFLICTS) {
@@ -261,7 +283,14 @@ fn push_str(
     }
     match &f.value {
         Some(v) => lines.push(format!("{key}={v} [{}]", f.level.as_str())),
-        None => lines.push(format!("{key}=INCONNU [{}]", f.level.as_str())),
+        None => lines.push(format!(
+            "{key}={} [{}]",
+            match f.state {
+                megafetch_core::model::FieldState::Conflict => "CONFLIT",
+                _ => "INCONNU",
+            },
+            f.level.as_str()
+        )),
     }
 }
 fn push_u32(
@@ -276,7 +305,14 @@ fn push_u32(
     }
     match f.value {
         Some(v) => lines.push(format!("{key}={v} [{}]", f.level.as_str())),
-        None => lines.push(format!("{key}=INCONNU [{}]", f.level.as_str())),
+        None => lines.push(format!(
+            "{key}={} [{}]",
+            match f.state {
+                megafetch_core::model::FieldState::Conflict => "CONFLIT",
+                _ => "INCONNU",
+            },
+            f.level.as_str()
+        )),
     }
 }
 fn push_u64(
@@ -291,6 +327,13 @@ fn push_u64(
     }
     match f.value {
         Some(v) => lines.push(format!("{key}={v} [{}]", f.level.as_str())),
-        None => lines.push(format!("{key}=INCONNU [{}]", f.level.as_str())),
+        None => lines.push(format!(
+            "{key}={} [{}]",
+            match f.state {
+                megafetch_core::model::FieldState::Conflict => "CONFLIT",
+                _ => "INCONNU",
+            },
+            f.level.as_str()
+        )),
     }
 }

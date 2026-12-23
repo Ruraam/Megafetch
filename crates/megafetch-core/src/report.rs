@@ -15,6 +15,8 @@ pub struct Report {
     pub uptime: UptimeInfo,
     pub context: ContextInfo,
     pub graph: Graph,
+    /// Toutes les détections de couches retenues (aucune élection exclusive).
+    pub detections: Vec<crate::probe::strat::Detection>,
     pub conflicts: Vec<Conflict>,
     pub visibility_boundary: VisibilityBoundary,
     pub sobriety: Sobriety,
@@ -46,8 +48,11 @@ pub struct CpuInfo {
 pub struct MemoryInfo {
     pub total_kib: Field<u64>,
     pub available_kib: Field<u64>,
-    pub scope_limit_kib: Field<u64>, // cgroup/perimeter limit if present
+    pub scope_limit_kib: Field<u64>, // cgroup/perimeter hard limit if present
     pub scope_limit_source: Field<String>,
+    /// Limite souple memory.high, séparée de la limite dure.
+    pub soft_limit_kib: Field<u64>,
+    pub soft_limit_source: Field<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,7 +73,10 @@ pub struct ContextInfo {
     pub user: Field<String>,
     pub hostname: Field<String>,
     pub shell: Field<String>,
-    pub terminal: Field<String>,
+    /// Type de terminal déclaré (TERM/TERM_PROGRAM), DÉCLARÉ.
+    pub terminal_type: Field<String>,
+    /// Chemin du tty réel (fd 0/1/2), LU. Séparé du type déclaré.
+    pub tty_path: Field<String>,
 }
 
 /// Noms de champs stables pour --redact (allowlist). Tout nom absent = exclu.
@@ -87,6 +95,8 @@ pub mod field_names {
     pub const MEMORY_AVAILABLE_KIB: &str = "memory.available_kib";
     pub const MEMORY_SCOPE_LIMIT_KIB: &str = "memory.scope_limit_kib";
     pub const MEMORY_SCOPE_LIMIT_SOURCE: &str = "memory.scope_limit_source";
+    pub const MEMORY_SOFT_LIMIT_KIB: &str = "memory.soft_limit_kib";
+    pub const MEMORY_SOFT_LIMIT_SOURCE: &str = "memory.soft_limit_source";
     pub const DISK_SCOPE_PATH: &str = "disk.scope_path";
     pub const DISK_TOTAL_BYTES: &str = "disk.total_bytes";
     pub const DISK_FREE_BYTES: &str = "disk.free_bytes";
@@ -95,8 +105,10 @@ pub mod field_names {
     pub const CONTEXT_USER: &str = "context.user";
     pub const CONTEXT_HOSTNAME: &str = "context.hostname";
     pub const CONTEXT_SHELL: &str = "context.shell";
-    pub const CONTEXT_TERMINAL: &str = "context.terminal";
+    pub const CONTEXT_TERMINAL_TYPE: &str = "context.terminal_type";
+    pub const CONTEXT_TTY_PATH: &str = "context.tty_path";
     pub const GRAPH: &str = "graph";
+    pub const DETECTIONS: &str = "detections";
     pub const CONFLICTS: &str = "conflicts";
     pub const VISIBILITY_BOUNDARY: &str = "visibility_boundary";
     pub const SOBRIETY: &str = "sobriety";
@@ -118,6 +130,8 @@ pub mod field_names {
             MEMORY_AVAILABLE_KIB,
             MEMORY_SCOPE_LIMIT_KIB,
             MEMORY_SCOPE_LIMIT_SOURCE,
+            MEMORY_SOFT_LIMIT_KIB,
+            MEMORY_SOFT_LIMIT_SOURCE,
             DISK_SCOPE_PATH,
             DISK_TOTAL_BYTES,
             DISK_FREE_BYTES,
@@ -126,8 +140,10 @@ pub mod field_names {
             CONTEXT_USER,
             CONTEXT_HOSTNAME,
             CONTEXT_SHELL,
-            CONTEXT_TERMINAL,
+            CONTEXT_TERMINAL_TYPE,
+            CONTEXT_TTY_PATH,
             GRAPH,
+            DETECTIONS,
             CONFLICTS,
             VISIBILITY_BOUNDARY,
             SOBRIETY,

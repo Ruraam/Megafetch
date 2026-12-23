@@ -43,6 +43,31 @@ pub fn render(report: &Report, allowlist: Option<&[String]>) -> String {
         emit_graph(&mut o, &report.graph);
         o.comma();
     }
+    // detections : toutes les couches retenues
+    if is_allowed(allowlist, F::DETECTIONS) {
+        o.key("detections");
+        o.arr_open();
+        for (i, d) in report.detections.iter().enumerate() {
+            if i > 0 {
+                o.comma();
+            }
+            o.obj_open();
+            o.key("name");
+            o.str(&d.name);
+            o.comma();
+            o.key("level");
+            o.str(d.level.as_str());
+            o.comma();
+            o.key("indices");
+            o.str_arr(&d.indices);
+            o.comma();
+            o.key("false_positives");
+            o.str_arr(&d.false_positives);
+            o.obj_close();
+        }
+        o.arr_close();
+        o.comma();
+    }
     // conflicts
     if is_allowed(allowlist, F::CONFLICTS) {
         o.key("conflicts");
@@ -175,6 +200,9 @@ fn emit_string_field(o: &mut Json, f: &Field<String>) {
     o.key("level");
     o.str(f.level.as_str());
     o.comma();
+    o.key("state");
+    o.str(f.state.as_str());
+    o.comma();
     o.key("provenance");
     emit_provenance(o, &f.provenance);
     o.obj_close();
@@ -190,6 +218,9 @@ fn emit_u64_field(o: &mut Json, f: &Field<u64>) {
     o.key("level");
     o.str(f.level.as_str());
     o.comma();
+    o.key("state");
+    o.str(f.state.as_str());
+    o.comma();
     o.key("provenance");
     emit_provenance(o, &f.provenance);
     o.obj_close();
@@ -204,6 +235,9 @@ fn emit_u32_field(o: &mut Json, f: &Field<u32>) {
     o.comma();
     o.key("level");
     o.str(f.level.as_str());
+    o.comma();
+    o.key("state");
+    o.str(f.state.as_str());
     o.comma();
     o.key("provenance");
     emit_provenance(o, &f.provenance);
@@ -355,6 +389,8 @@ fn emit_memory(o: &mut Json, s: &megafetch_core::report::MemoryInfo, allow: Opti
         F::MEMORY_AVAILABLE_KIB,
         F::MEMORY_SCOPE_LIMIT_KIB,
         F::MEMORY_SCOPE_LIMIT_SOURCE,
+        F::MEMORY_SOFT_LIMIT_KIB,
+        F::MEMORY_SOFT_LIMIT_SOURCE,
     ]
     .iter()
     .any(|k| is_allowed(allow, k));
@@ -381,6 +417,16 @@ fn emit_memory(o: &mut Json, s: &megafetch_core::report::MemoryInfo, allow: Opti
     if is_allowed(allow, F::MEMORY_SCOPE_LIMIT_SOURCE) {
         o.key("scope_limit_source");
         emit_string_field(o, &s.scope_limit_source);
+        o.comma();
+    }
+    if is_allowed(allow, F::MEMORY_SOFT_LIMIT_KIB) {
+        o.key("soft_limit_kib");
+        emit_u64_field(o, &s.soft_limit_kib);
+        o.comma();
+    }
+    if is_allowed(allow, F::MEMORY_SOFT_LIMIT_SOURCE) {
+        o.key("soft_limit_source");
+        emit_string_field(o, &s.soft_limit_source);
         o.comma();
     }
     o.obj_close();
@@ -428,7 +474,8 @@ fn emit_context(o: &mut Json, s: &megafetch_core::report::ContextInfo, allow: Op
         F::CONTEXT_USER,
         F::CONTEXT_HOSTNAME,
         F::CONTEXT_SHELL,
-        F::CONTEXT_TERMINAL,
+        F::CONTEXT_TERMINAL_TYPE,
+        F::CONTEXT_TTY_PATH,
     ]
     .iter()
     .any(|k| is_allowed(allow, k));
@@ -452,9 +499,14 @@ fn emit_context(o: &mut Json, s: &megafetch_core::report::ContextInfo, allow: Op
         emit_string_field(o, &s.shell);
         o.comma();
     }
-    if is_allowed(allow, F::CONTEXT_TERMINAL) {
-        o.key("terminal");
-        emit_string_field(o, &s.terminal);
+    if is_allowed(allow, F::CONTEXT_TERMINAL_TYPE) {
+        o.key("terminal_type");
+        emit_string_field(o, &s.terminal_type);
+        o.comma();
+    }
+    if is_allowed(allow, F::CONTEXT_TTY_PATH) {
+        o.key("tty_path");
+        emit_string_field(o, &s.tty_path);
         o.comma();
     }
     o.obj_close();
@@ -478,6 +530,9 @@ fn emit_graph(o: &mut Json, g: &Graph) {
         o.comma();
         o.key("label");
         o.str(&n.label);
+        o.comma();
+        o.key("level");
+        o.str(n.level.as_str());
         o.comma();
         o.key("details");
         o.arr_open();

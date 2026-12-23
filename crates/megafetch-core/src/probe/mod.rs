@@ -99,6 +99,8 @@ pub struct Context {
     pub pid: u32,
     pub ppid: Option<u32>,
     pub euid: Option<u32>,
+    /// Erreur éventuelle de récupération du cwd ; si présente, cwd n'a aucune valeur de preuve.
+    pub cwd_error: Option<String>,
 }
 
 impl Context {
@@ -107,13 +109,21 @@ impl Context {
         let roots = Roots::system();
         let ppid = read_ppid(&roots, pid);
         let euid = read_euid(&roots, pid);
+        let (cwd, cwd_error) = match std::env::current_dir() {
+            Ok(c) => (c, None),
+            Err(e) => (
+                PathBuf::new(),
+                Some(format!("getcwd a échoué: {e} (aucun chemin n'est affirmé)")),
+            ),
+        };
         Self {
             roots,
             env: Env::from_system(),
-            cwd: std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/")),
+            cwd,
             pid,
             ppid,
             euid,
+            cwd_error,
         }
     }
 }
@@ -138,6 +148,11 @@ pub fn read_to_string_meta(path: &Path) -> Result<ReadText, String> {
     let truncated = buf.len() > MAX_READ_BYTES;
     if truncated {
         buf.truncate(MAX_READ_BYTES);
+        // Ne jamais exposer une ligne inachevée : couper au dernier \n inclus.
+        match buf.iter().rposition(|&b| b == b'\n') {
+            Some(pos) => buf.truncate(pos + 1),
+            None => buf.clear(),
+        }
     }
     let text = String::from_utf8_lossy(&buf).into_owned();
     Ok(ReadText { text, truncated })

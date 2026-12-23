@@ -29,23 +29,42 @@ pub fn render(report: &Report, allowlist: Option<&[String]>) -> String {
 
     // Stratigraphie (linéarisé)
     if is_allowed(allowlist, F::GRAPH) {
-        pushln(&mut out, &format!("{b}Stratigraphie{r} (chemin linéarisé)"));
-        let path = report.graph.linearized_path();
-        for (i, node) in path.iter().enumerate() {
-            let indent = "  ".repeat(i);
-            let connector = if i == 0 { "" } else { "-> " };
+        pushln(
+            &mut out,
+            &format!("{b}Stratigraphie{r} (parcours explicite)"),
+        );
+        for (depth, node) in report.graph.linearized_tree() {
+            let indent = "  ".repeat(depth);
+            let connector = if depth == 0 { "" } else { "-> " };
             pushln(
                 &mut out,
-                &format!("{indent}{connector}[{}] {}", node.kind.as_str(), node.label),
+                &format!(
+                    "{indent}{connector}[{}] {}  [{}]",
+                    node.kind.as_str(),
+                    node.label,
+                    node.level.as_str()
+                ),
             );
         }
-        // also show context nodes (ssh/ci) if present
-        for n in &report.graph.nodes {
-            if n.id.starts_with("ctx:") {
-                pushln(&mut out, &format!("  + [{}] {}", n.kind.as_str(), n.label));
-            }
-        }
         out.push('\n');
+        if !report.detections.is_empty() {
+            pushln(
+                &mut out,
+                &format!("{b}Détections{r} (toutes, sans élection)"),
+            );
+            for d in &report.detections {
+                pushln(
+                    &mut out,
+                    &format!(
+                        "  - {} [{}] : {}",
+                        d.name,
+                        d.level.as_str(),
+                        d.indices.join("; ")
+                    ),
+                );
+            }
+            out.push('\n');
+        }
     }
 
     // Fields
@@ -146,10 +165,19 @@ pub fn render(report: &Report, allowlist: Option<&[String]>) -> String {
     if is_allowed(allowlist, F::MEMORY_SCOPE_LIMIT_KIB) {
         show_mem(
             &mut out,
-            "Limite périmètre",
+            "Limite dure",
             &report.memory.scope_limit_kib,
             allowlist,
             F::MEMORY_SCOPE_LIMIT_KIB,
+        );
+    }
+    if is_allowed(allowlist, F::MEMORY_SOFT_LIMIT_KIB) {
+        show_mem(
+            &mut out,
+            "Limite souple",
+            &report.memory.soft_limit_kib,
+            allowlist,
+            F::MEMORY_SOFT_LIMIT_KIB,
         );
     }
 
@@ -209,13 +237,22 @@ pub fn render(report: &Report, allowlist: Option<&[String]>) -> String {
             F::CONTEXT_SHELL,
         );
     }
-    if is_allowed(allowlist, F::CONTEXT_TERMINAL) {
+    if is_allowed(allowlist, F::CONTEXT_TERMINAL_TYPE) {
         show_str(
             &mut out,
-            "Terminal",
-            &report.context.terminal,
+            "Terminal (type)",
+            &report.context.terminal_type,
             allowlist,
-            F::CONTEXT_TERMINAL,
+            F::CONTEXT_TERMINAL_TYPE,
+        );
+    }
+    if is_allowed(allowlist, F::CONTEXT_TTY_PATH) {
+        show_str(
+            &mut out,
+            "TTY",
+            &report.context.tty_path,
+            allowlist,
+            F::CONTEXT_TTY_PATH,
         );
     }
 
@@ -316,6 +353,15 @@ fn pushln(out: &mut String, s: &str) {
     out.push('\n');
 }
 
+/// Libellé d'état : CONFLIT explicite, jamais INCONNU pour deux valeurs connues.
+fn state_label(state: megafetch_core::model::FieldState) -> &'static str {
+    match state {
+        megafetch_core::model::FieldState::Known => "",
+        megafetch_core::model::FieldState::Unknown => "INCONNU",
+        megafetch_core::model::FieldState::Conflict => "CONFLIT",
+    }
+}
+
 fn show_str(
     out: &mut String,
     label: &str,
@@ -339,8 +385,9 @@ fn show_str(
         None => pushln(
             out,
             &format!(
-                "{:<16} INCONNU  [{}]  {}",
+                "{:<16} {}  [{}]  {}",
                 format!("{}:", label),
+                state_label(f.state),
                 f.level.as_str(),
                 limit_hint(f)
             ),
@@ -364,8 +411,9 @@ fn show_u32(out: &mut String, label: &str, f: &Field<u32>, allow: Option<&[Strin
         None => pushln(
             out,
             &format!(
-                "{:<16} INCONNU  [{}]  {}",
+                "{:<16} {}  [{}]  {}",
                 format!("{}:", label),
+                state_label(f.state),
                 f.level.as_str(),
                 limit_hint_u32(f)
             ),
@@ -389,8 +437,9 @@ fn show_u64(out: &mut String, label: &str, f: &Field<u64>, allow: Option<&[Strin
         None => pushln(
             out,
             &format!(
-                "{:<16} INCONNU  [{}]  {}",
+                "{:<16} {}  [{}]  {}",
                 format!("{}:", label),
+                state_label(f.state),
                 f.level.as_str(),
                 limit_hint_u64(f)
             ),
@@ -418,8 +467,9 @@ fn show_mem(out: &mut String, label: &str, f: &Field<u64>, allow: Option<&[Strin
         None => pushln(
             out,
             &format!(
-                "{:<16} INCONNU  [{}]  {}",
+                "{:<16} {}  [{}]  {}",
                 format!("{}:", label),
+                state_label(f.state),
                 f.level.as_str(),
                 limit_hint_u64(f)
             ),
@@ -447,8 +497,9 @@ fn show_bytes(out: &mut String, label: &str, f: &Field<u64>, allow: Option<&[Str
         None => pushln(
             out,
             &format!(
-                "{:<16} INCONNU  [{}]  {}",
+                "{:<16} {}  [{}]  {}",
                 format!("{}:", label),
+                state_label(f.state),
                 f.level.as_str(),
                 limit_hint_u64(f)
             ),

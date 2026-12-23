@@ -3,9 +3,9 @@
 use crate::graph::{Edge, EdgeKind, Graph, Node, NodeKind};
 use crate::model::{Level, Provenance};
 use crate::probe::{path_exists, read_to_string, Context};
-use crate::report::ContextInfo;
+use crate::report::{ContextInfo, KernelInfo};
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Detection {
     pub name: String,
     pub level: Level,
@@ -19,131 +19,101 @@ pub struct StratResult {
     pub limitations: Vec<String>,
 }
 
-pub fn collect(ctx: &Context, kernel_release: Option<&str>, ctx_info: &ContextInfo) -> StratResult {
-    let mut graph = Graph::new();
+pub fn collect(ctx: &Context, kernel: &KernelInfo, ctx_info: &ContextInfo) -> StratResult {
     let mut detections: Vec<Detection> = Vec::new();
     let mut limitations: Vec<String> = Vec::new();
 
-    let klabel = kernel_release.unwrap_or("inconnu").to_string();
-    graph.push_node(Node {
-        id: "kernel".into(),
-        kind: NodeKind::Kernel,
-        label: format!("Linux {klabel}"),
-        details: Vec::new(),
-    });
-
+    // Détections indépendantes : aucune élection par priorité exclusive.
     let termux = detect_termux(ctx);
     let proot = detect_proot(ctx);
     let uml = detect_uml(ctx);
     let container = detect_container(ctx);
     let ssh = detect_ssh(ctx);
     let ci = detect_ci(ctx);
+    for d in [&termux, &proot, &uml, &container, &ssh, &ci]
+        .into_iter()
+        .flatten()
+    {
+        detections.push(d.clone());
+    }
 
-    // Determine current (innermost) environment and optional outer layers.
-    let (current_id, current_label, current_kind, current_level, current_indices, current_fp) =
-        if let Some(d) = &uml {
-            (
-                "env:uml".to_string(),
-                "noyau UML (User-Mode Linux)".to_string(),
-                "uml".to_string(),
-                d.level,
-                d.indices.clone(),
-                d.false_positives.clone(),
-            )
-        } else if let Some(d) = &proot {
-            (
-                "env:proot".to_string(),
-                "PRoot (interception ptrace)".to_string(),
-                "proot".to_string(),
-                d.level,
-                d.indices.clone(),
-                d.false_positives.clone(),
-            )
-        } else if let Some(d) = &container {
-            (
-                "env:container".to_string(),
-                "conteneur".to_string(),
-                "conteneur".to_string(),
-                d.level,
-                d.indices.clone(),
-                d.false_positives.clone(),
-            )
-        } else if let Some(d) = &termux {
-            (
-                "env:termux".to_string(),
-                "Termux".to_string(),
-                "termux".to_string(),
-                d.level,
-                d.indices.clone(),
-                d.false_positives.clone(),
-            )
-        } else {
-            (
-                "env:natif".to_string(),
-                "natif (aucun indice d'isolation détecté)".to_string(),
-                "natif".to_string(),
-                Level::Declare,
-                vec!["aucun indicateur PRoot/UML/conteneur/Termux détecté".into()],
-                vec![
-                    "absence d'indice fort d'isolation n'est pas une preuve d'absence d'isolation"
-                        .into(),
-                ],
-            )
-        };
+    // Source réelle de l'observation du noyau (procfs ou syscall:uname).
+    let kernel_source = if kernel.release.value.is_some() {
+        kernel.release.provenance.source.clone()
+    } else {
+        "observation noyau indisponible".to_string()
+    };
+    let kernel_level = kernel.release.level;
+    let kernel_label = match &kernel.release.value {
+        Some(v) => format!("noyau Linux {v}"),
+        None => "noyau Linux (release INCONNU)".to_string(),
+    };
 
-    // Record detections (all that fired)
-    let mut seen_names: Vec<String> = Vec::new();
-    fn maybe_push(d: Option<&Detection>, seen: &mut Vec<String>, out: &mut Vec<Detection>) {
-        if let Some(d) = d {
-            if !seen.iter().any(|n| n == &d.name) {
-                seen.push(d.name.clone());
-                out.push(d.clone());
-            }
-        }
-    }
-    maybe_push(uml.as_ref(), &mut seen_names, &mut detections);
-    maybe_push(proot.as_ref(), &mut seen_names, &mut detections);
-    maybe_push(container.as_ref(), &mut seen_names, &mut detections);
-    maybe_push(termux.as_ref(), &mut seen_names, &mut detections);
-    if !seen_names.iter().any(|n| n == "natif") && current_kind == "natif" {
-        seen_names.push("natif".to_string());
-        detections.push(Detection {
-            name: "natif".into(),
-            level: Level::Declare,
-            indices: current_indices.clone(),
-            false_positives: current_fp.clone(),
-        });
-    }
-    maybe_push(ssh.as_ref(), &mut seen_names, &mut detections);
-    maybe_push(ci.as_ref(), &mut seen_names, &mut detections);
+    let mut graph = Graph::new();
 
-    let mut details = vec![("détection".into(), current_kind.clone())];
-    for idx in &current_indices {
-        details.push(("indice".into(), idx.clone()));
-    }
-    for fp in &current_fp {
-        details.push(("faux_positif_connu".into(), fp.clone()));
-    }
+    // Hôte : identité matérielle non observable depuis ce processus.
     graph.push_node(Node {
-        id: current_id.clone(),
-        kind: NodeKind::Environment,
-        label: current_label.clone(),
-        details,
+        id: "host".into(),
+        kind: NodeKind::Host,
+        label: "hôte (machine)".into(),
+        level: Level::Inconnu,
+        details: vec![(
+            "limite".into(),
+            "identité matérielle non observable depuis ce processus".into(),
+        )],
     });
 
-    // Primary chain: shell -> current_env -> [outer_env ->] kernel -> beyond
-    let kprov = Provenance::new(
-        ctx.roots
-            .proc
-            .join("sys/kernel/osrelease")
-            .to_string_lossy(),
-        "noyau observé via procfs",
-    )
-    .with_limit(
-        "partage de noyau observé depuis ce processus; l'hôte au-delà n'est pas observable",
-    );
+    // Noyau hôte (observé, ou noyau sous UML).
+    if uml.is_some() {
+        graph.push_node(Node {
+            id: "kernel:uml".into(),
+            kind: NodeKind::Kernel,
+            label: format!("{kernel_label} (UML)"),
+            level: kernel_level,
+            details: vec![("détection".into(), "UML".into())],
+        });
+        graph.push_node(Node {
+            id: "kernel".into(),
+            kind: NodeKind::Kernel,
+            label: "noyau hôte (sous UML, non observable)".into(),
+            level: Level::Inconnu,
+            details: vec![(
+                "limite".into(),
+                "noyau hôte non observable depuis le noyau UML".into(),
+            )],
+        });
+    } else {
+        graph.push_node(Node {
+            id: "kernel".into(),
+            kind: NodeKind::Kernel,
+            label: kernel_label,
+            level: kernel_level,
+            details: vec![("source".into(), kernel_source.clone())],
+        });
+    }
+    let observed_kernel = if uml.is_some() {
+        "kernel:uml"
+    } else {
+        "kernel"
+    };
 
-    // Shell node
+    // Environnements : chaque détection retenue devient un nœud typé, sans élection.
+    let mut env_ids: Vec<(&str, String)> = Vec::new(); // (detection name, node id)
+    if let Some(d) = &termux {
+        push_env_node(&mut graph, "env:termux", "Termux", d);
+        env_ids.push(("termux", "env:termux".into()));
+    }
+    if let Some(d) = &proot {
+        push_env_node(&mut graph, "env:proot", "PRoot (interception ptrace)", d);
+        env_ids.push(("proot", "env:proot".into()));
+    }
+    if let Some(d) = &container {
+        push_env_node(&mut graph, "env:container", "conteneur", d);
+        env_ids.push(("conteneur", "env:container".into()));
+    }
+
+    // Shell et terminal.
+    let shell_level = ctx_info.shell.level;
     let shell_label = ctx_info
         .shell
         .value
@@ -153,22 +123,13 @@ pub fn collect(ctx: &Context, kernel_release: Option<&str>, ctx_info: &ContextIn
         id: "shell".into(),
         kind: NodeKind::Shell,
         label: shell_label,
+        level: shell_level,
         details: Vec::new(),
     });
-    graph.push_edge(Edge {
-        from: "shell".into(),
-        to: current_id.clone(),
-        kind: EdgeKind::RunsOn,
-        level: Level::Lu,
-        provenance: Provenance::new(
-            "/proc/self",
-            "processus courant observé dans l'environnement courant",
-        ),
-    });
 
-    // Terminal node
+    let term_level = ctx_info.terminal_type.level;
     let term_label = ctx_info
-        .terminal
+        .terminal_type
         .value
         .clone()
         .unwrap_or_else(|| "terminal inconnu".into());
@@ -176,134 +137,24 @@ pub fn collect(ctx: &Context, kernel_release: Option<&str>, ctx_info: &ContextIn
         id: "terminal".into(),
         kind: NodeKind::Terminal,
         label: term_label,
+        level: term_level,
         details: Vec::new(),
     });
-    graph.push_edge(Edge {
-        from: "terminal".into(),
-        to: "shell".into(),
-        kind: EdgeKind::PresentsVia,
-        level: Level::Declare,
-        provenance: Provenance::new("env/procfs", "association terminal/shell déduite")
-            .with_limit("relation d'affichage déduite, pas une topologie matérielle prouvée"),
-    });
 
-    // Outer env layering (Termux outside proot/container)
-    let mut outermost_id = current_id.clone();
-    if let Some(d) = &termux {
-        if current_kind == "proot" || current_kind == "conteneur" {
-            let mut tdetails = vec![("détection".into(), "termux".into())];
-            for i in &d.indices {
-                tdetails.push(("indice".into(), i.clone()));
-            }
-            for fp in &d.false_positives {
-                tdetails.push(("faux_positif_connu".into(), fp.clone()));
-            }
-            graph.push_node(Node {
-                id: "env:termux".into(),
-                kind: NodeKind::Environment,
-                label: "Termux".into(),
-                details: tdetails,
-            });
-            graph.push_edge(Edge {
-                from: current_id.clone(),
-                to: "env:termux".into(),
-                kind: EdgeKind::RunsOn,
-                level: d.level,
-                provenance: Provenance::new("env/procfs", "indices Termux")
-                    .with_limit("imbrication déduite des indices locaux"),
-            });
-            graph.push_edge(Edge {
-                from: "env:termux".into(),
-                to: "kernel".into(),
-                kind: EdgeKind::SharesKernel,
-                level: Level::Lu,
-                provenance: kprov.clone(),
-            });
-            outermost_id = "env:termux".into();
-        }
-    }
-
-    // current env -> kernel
-    graph.push_edge(Edge {
-        from: current_id.clone(),
-        to: "kernel".into(),
-        kind: EdgeKind::RunsOn,
-        level: Level::Lu,
-        provenance: kprov.clone(),
-    });
-    graph.push_edge(Edge {
-        from: current_id.clone(),
-        to: "kernel".into(),
-        kind: EdgeKind::SharesKernel,
-        level: Level::Lu,
-        provenance: kprov.clone(),
-    });
-
-    if current_kind == "proot" {
-        graph.push_edge(Edge { from: current_id.clone(), to: "kernel".into(), kind: EdgeKind::InterceptsSyscalls,
-            level: proot.as_ref().map(|d| d.level).unwrap_or(Level::Declare),
-            provenance: Provenance::new("procfs/env", "indices PRoot (ptrace/interception)")
-                .with_limit("PRoot intercepte les appels système via ptrace; la couche hôte n'est pas observable directement") });
-    }
-
-    // Context nodes
+    // Contexte SSH/CI : nœuds de service, jamais des couches d'exécution.
     if let Some(d) = &ssh {
-        let mut ddetails = vec![("détection".into(), "ssh".into())];
-        for i in &d.indices {
-            ddetails.push(("indice".into(), i.clone()));
-        }
-        for fp in &d.false_positives {
-            ddetails.push(("faux_positif_connu".into(), fp.clone()));
-        }
-        graph.push_node(Node {
-            id: "ctx:ssh".into(),
-            kind: NodeKind::Service,
-            label: "session SSH".into(),
-            details: ddetails,
-        });
-        graph.push_edge(Edge {
-            from: "ctx:ssh".into(),
-            to: current_id.clone(),
-            kind: EdgeKind::PresentsVia,
-            level: d.level,
-            provenance: Provenance::new("env:SSH_*/TTY", "variables d'environnement SSH")
-                .with_limit(
-                    "présence de variables SSH, pas une preuve cryptographique de la session",
-                ),
-        });
+        push_service_node(&mut graph, "ctx:ssh", "session SSH", d);
     }
     if let Some(d) = &ci {
-        let mut ddetails = vec![("détection".into(), "ci".into())];
-        for i in &d.indices {
-            ddetails.push(("indice".into(), i.clone()));
-        }
-        for fp in &d.false_positives {
-            ddetails.push(("faux_positif_connu".into(), fp.clone()));
-        }
-        graph.push_node(Node {
-            id: "ctx:ci".into(),
-            kind: NodeKind::Service,
-            label: "CI".into(),
-            details: ddetails,
-        });
-        graph.push_edge(Edge {
-            from: "ctx:ci".into(),
-            to: current_id.clone(),
-            kind: EdgeKind::RunsOn,
-            level: d.level,
-            provenance: Provenance::new(
-                "env:CI/GITHUB_ACTIONS/...",
-                "variables d'environnement CI",
-            )
-            .with_limit("variables déclarées par l'environnement CI"),
-        });
+        push_service_node(&mut graph, "ctx:ci", "CI", d);
     }
 
-    // Visibility boundary - mandatory
+    // Frontière de visibilité : terminal du graphe.
     graph.push_node(Node {
         id: "beyond".into(),
         kind: NodeKind::VisibilityBoundary,
         label: "au-delà : non observable depuis ce processus".into(),
+        level: Level::Inconnu,
         details: vec![
             (
                 "raison".into(),
@@ -315,17 +166,176 @@ pub fn collect(ctx: &Context, kernel_release: Option<&str>, ctx_info: &ContextIn
             ),
         ],
     });
-    graph.push_edge(Edge { from: "kernel".into(), to: "beyond".into(), kind: EdgeKind::RunsOn, level: Level::Inconnu,
-        provenance: Provenance::new("limite d'observation", "frontière de visibilité")
-            .with_limit("l'hôte ou les couches supérieures peuvent exister mais ne sont pas observables depuis ce processus") });
+
+    // Arêtes : nivelées au minimum des nœuds reliés ; provenance issue de l'observation réelle.
+    let terminal_level = graph_level(&graph, "terminal");
+    add_edge(
+        &mut graph,
+        "terminal",
+        "shell",
+        EdgeKind::PresentsVia,
+        terminal_level,
+        Provenance::new(
+            "env:TERM + proc/self/fd",
+            "terminal présente le shell (relation déduite)",
+        )
+        .with_limit("relation d'affichage déduite, pas une topologie matérielle prouvée"),
+    );
+
+    // Shell -> chaque environnement retenu (le processus s'exécute dans chacun).
+    // Si aucun environnement, shell -> noyau observé.
+    if env_ids.is_empty() {
+        add_edge(
+            &mut graph,
+            "shell",
+            observed_kernel,
+            EdgeKind::RunsOn,
+            shell_level,
+            Provenance::new(
+                kernel_source.clone(),
+                "processus courant dans le noyau observé",
+            ),
+        );
+    } else {
+        for (_, id) in &env_ids {
+            add_edge(
+                &mut graph,
+                "shell",
+                id,
+                EdgeKind::RunsOn,
+                shell_level,
+                Provenance::new(
+                    format!("{} + env/procfs", kernel_source),
+                    "le processus shell s'exécute dans cet environnement détecté",
+                )
+                .with_limit("appartenance déduite des indices de détection, pas d'une frontière noyau prouvée"),
+            );
+        }
+    }
+
+    // Chaque environnement partage le noyau observé.
+    let env_levels: Vec<(String, Level)> = env_ids
+        .iter()
+        .map(|(_, id)| (id.clone(), graph_level(&graph, id)))
+        .collect();
+    for (id, level) in &env_levels {
+        add_edge(
+            &mut graph,
+            id,
+            observed_kernel,
+            EdgeKind::SharesKernel,
+            *level,
+            Provenance::new(
+                kernel_source.clone(),
+                "même noyau observé depuis le processus (une seule release lue)",
+            ),
+        );
+    }
+
+    // PRoot intercepte les appels système (indice PRoot requis).
+    if proot.is_some() {
+        let proot_level = graph_level(&graph, "env:proot");
+        add_edge(
+            &mut graph,
+            "env:proot",
+            observed_kernel,
+            EdgeKind::InterceptsSyscalls,
+            proot_level,
+            Provenance::new(
+                "indices PRoot (env/maps)",
+                "interception des appels système par PRoot (ptrace)",
+            )
+            .with_limit(
+                "interception attestée par les indices PRoot, pas par une trace syscall observée",
+            ),
+        );
+    }
+
+    // Imbrications uniquement prouvées.
+    // PRoot sous Termux : prouvé seulement si un chemin PRoot_* est sous le préfixe Termux.
+    if let (Some(p), Some(t), Some(prefix)) = (
+        &proot,
+        &termux,
+        ctx.env.get("PREFIX").map(|s| s.to_string()),
+    ) {
+        let under_termux = ["PROOT_TMP_DIR", "PROOT_LOADER", "PROOT_LOADER_32"]
+            .iter()
+            .filter_map(|k| ctx.env.get(k))
+            .any(|v| v.starts_with(&prefix));
+        if under_termux {
+            add_edge(
+                &mut graph,
+                "env:proot",
+                "env:termux",
+                EdgeKind::RunsOn,
+                p.level.min(t.level),
+                Provenance::new(
+                    "env:PROOT_* sous env:PREFIX",
+                    "imbrication PRoot sous Termux prouvée par les chemins de l'environnement",
+                ),
+            );
+        }
+    }
+
+    // Noyau UML -> noyau hôte -> hôte -> frontière.
+    if uml.is_some() {
+        add_edge(
+            &mut graph,
+            "kernel:uml",
+            "kernel",
+            EdgeKind::RunsOn,
+            kernel_level,
+            Provenance::new(
+                "signature UML (/proc/version, hostfs)",
+                "le noyau UML s'exécute en espace utilisateur sur le noyau hôte",
+            )
+            .with_limit("noyau hôte non observable directement; relation structurelle UML"),
+        );
+        add_edge(
+            &mut graph,
+            "kernel",
+            "host",
+            EdgeKind::RunsOn,
+            Level::Inconnu,
+            Provenance::new("limite d'observation", "noyau hôte sur la machine")
+                .with_limit("niveau INCONNU : l'hôte n'est pas observable, aucune affirmation"),
+        );
+    } else {
+        add_edge(
+            &mut graph,
+            "kernel",
+            "host",
+            EdgeKind::RunsOn,
+            Level::Inconnu,
+            Provenance::new("limite d'observation", "noyau observé sur la machine").with_limit(
+                "niveau INCONNU : identité de l'hôte non observable, aucune affirmation",
+            ),
+        );
+    }
+    add_edge(
+        &mut graph,
+        "host",
+        "beyond",
+        EdgeKind::RunsOn,
+        Level::Inconnu,
+        Provenance::new("limite d'observation", "frontière de visibilité")
+            .with_limit("au-delà de l'hôte : non observable depuis ce processus"),
+    );
 
     limitations.push("visibilité limitée au périmètre observable par ce processus".into());
     limitations.push("aucune escalade de privilège, aucun accès réseau".into());
     limitations.push(format!(
-        "environnement courant détecté: {current_kind} (niveau {})",
-        current_level.as_str()
+        "détections retenues: {}",
+        detections
+            .iter()
+            .map(|d| format!("{}[{}]", d.name, d.level.as_str()))
+            .collect::<Vec<_>>()
+            .join(", ")
     ));
-    let _ = outermost_id; // used for layering decisions above
+    limitations.push(
+        "imbrications entre environnements ajoutées uniquement si prouvées (sinon aucune arête)"
+            .into(),
+    );
 
     StratResult {
         graph,
@@ -334,8 +344,82 @@ pub fn collect(ctx: &Context, kernel_release: Option<&str>, ctx_info: &ContextIn
     }
 }
 
+fn push_env_node(graph: &mut Graph, id: &str, label: &str, d: &Detection) {
+    let mut details = vec![("détection".into(), d.name.clone())];
+    for i in &d.indices {
+        details.push(("indice".into(), i.clone()));
+    }
+    for fp in &d.false_positives {
+        details.push(("faux_positif_connu".into(), fp.clone()));
+    }
+    graph.push_node(Node {
+        id: id.into(),
+        kind: NodeKind::Environment,
+        label: label.into(),
+        level: d.level,
+        details,
+    });
+}
+
+fn push_service_node(graph: &mut Graph, id: &str, label: &str, d: &Detection) {
+    let mut details = vec![("détection".into(), d.name.clone())];
+    for i in &d.indices {
+        details.push(("indice".into(), i.clone()));
+    }
+    for fp in &d.false_positives {
+        details.push(("faux_positif_connu".into(), fp.clone()));
+    }
+    graph.push_node(Node {
+        id: id.into(),
+        kind: NodeKind::Service,
+        label: label.into(),
+        level: d.level,
+        details,
+    });
+}
+
+fn graph_level(graph: &Graph, id: &str) -> Level {
+    graph
+        .nodes
+        .iter()
+        .find(|n| n.id == id)
+        .map(|n| n.level)
+        .unwrap_or(Level::Inconnu)
+}
+
+/// Ajoute une arête dont le niveau est le minimum des niveaux des nœuds reliés.
+fn add_edge(
+    graph: &mut Graph,
+    from: &str,
+    to: &str,
+    kind: EdgeKind,
+    level_hint: Level,
+    provenance: Provenance,
+) {
+    let from_level = graph_level(graph, from);
+    let to_level = graph_level(graph, to);
+    let level = from_level.min(to_level).min(level_hint);
+    graph.push_edge(Edge {
+        from: from.into(),
+        to: to.into(),
+        kind,
+        level,
+        provenance,
+    });
+}
+
+/// Niveau d'un indice : variable d'environnement seule = DÉCLARÉ, jamais LU.
+fn env_only_level(has_non_env_index: bool) -> Level {
+    if has_non_env_index {
+        Level::Lu
+    } else {
+        Level::Declare
+    }
+}
+
 fn detect_termux(ctx: &Context) -> Option<Detection> {
     let mut indices = Vec::new();
+    let mut non_env = false;
     if let Some(prefix) = ctx.env.get("PREFIX") {
         if prefix.contains("com.termux") {
             indices.push(format!("env:PREFIX={prefix}"));
@@ -346,18 +430,14 @@ fn detect_termux(ctx: &Context) -> Option<Detection> {
     }
     if path_exists(&ctx.roots.root.join("data/data/com.termux/files/usr")) {
         indices.push("chemin /data/data/com.termux/files/usr présent".into());
+        non_env = true;
     }
     if indices.is_empty() {
         return None;
     }
-    let level = if indices.len() >= 2 {
-        Level::Lu
-    } else {
-        Level::Declare
-    };
     Some(Detection {
         name: "termux".into(),
-        level,
+        level: env_only_level(non_env),
         indices,
         false_positives: vec![
             "variables d'environnement copiées ou forgées".into(),
@@ -378,41 +458,49 @@ fn detect_proot(ctx: &Context) -> Option<Detection> {
             indices.push(format!("env:{k}={v}"));
         }
     }
+    // Détection ciblée dans maps : libproot, /.proot, loader proot (pas de sous-chaîne libre).
+    let mut maps_evidence = false;
+    if let Ok(maps) = read_to_string(&ctx.roots.proc.join("self/maps")) {
+        for line in maps.lines() {
+            let hit = line.contains("libproot")
+                || line.contains("/.proot")
+                || line.contains("/proot-loader")
+                || line
+                    .split_whitespace()
+                    .last()
+                    .map(|p| p.rsplit('/').next().unwrap_or("").starts_with("proot"))
+                    .unwrap_or(false);
+            if hit {
+                maps_evidence = true;
+                break;
+            }
+        }
+        if maps_evidence {
+            indices.push(
+                "/proc/self/maps contient un composant PRoot ciblé (libproot|/.proot|loader)"
+                    .into(),
+            );
+        }
+    }
+    // TracerPid seul = faible, jamais une preuve PRoot.
     let tracer = read_to_string(&ctx.roots.proc.join("self/status"))
         .ok()
         .and_then(|s| {
-            for line in s.lines() {
-                if let Some(rest) = line.strip_prefix("TracerPid:") {
-                    return rest.trim().parse::<u32>().ok();
-                }
-            }
-            None
-        });
-    let tracer_nonzero = tracer.unwrap_or(0) > 0;
-    if tracer_nonzero {
-        indices.push(format!(
-            "TracerPid={} (ptrace actif, indice faible)",
-            tracer.unwrap_or(0)
-        ));
-    }
-    if let Ok(maps) = read_to_string(&ctx.roots.proc.join("self/maps")) {
-        if maps.contains("proot") || maps.contains("/.proot") {
-            indices.push("référence proot dans /proc/self/maps".into());
-        }
+            s.lines().find_map(|line| {
+                line.strip_prefix("TracerPid:")
+                    .and_then(|r| r.trim().parse::<u32>().ok())
+            })
+        })
+        .unwrap_or(0);
+    if tracer > 0 && maps_evidence {
+        indices.push(format!("TracerPid={tracer} (cohérent avec interception)"));
     }
     if indices.is_empty() {
         return None;
     }
-    let has_strong = indices
-        .iter()
-        .any(|i| i.starts_with("env:PROOT_") || i.contains("/proc/self/maps"));
-    if !has_strong {
-        // TracerPid seul = indice faible, pas une preuve PRoot (débogueur possible).
-        return None;
-    }
     Some(Detection {
         name: "proot".into(),
-        level: Level::Lu,
+        level: env_only_level(maps_evidence),
         indices,
         false_positives: vec![
             "TracerPid non nul peut être un débogueur (strace/gdb), pas PRoot".into(),
@@ -423,35 +511,31 @@ fn detect_proot(ctx: &Context) -> Option<Detection> {
 
 fn detect_uml(ctx: &Context) -> Option<Detection> {
     let mut indices = Vec::new();
+    // Signatures précises : pas de contains("uml") libre.
     if let Ok(ver) = read_to_string(&ctx.roots.proc.join("version")) {
-        if ver.contains("User Mode Linux") || ver.to_lowercase().contains("uml") {
-            indices.push("/proc/version contient UML/User Mode Linux".into());
-        }
-    }
-    if let Ok(cpu) = read_to_string(&ctx.roots.proc.join("cpuinfo")) {
-        let l = cpu.to_lowercase();
-        if l.contains("user-mode linux") || l.contains("uml") {
-            indices.push("/proc/cpuinfo contient une signature UML".into());
+        if ver.contains("User Mode Linux") {
+            indices.push("/proc/version contient 'User Mode Linux'".into());
         }
     }
     if let Ok(filesystems) = read_to_string(&ctx.roots.proc.join("filesystems")) {
-        if filesystems.lines().any(|l| l.contains("hostfs")) {
+        if filesystems
+            .lines()
+            .any(|l| l.trim() == "nodev\thostfs" || l.trim() == "hostfs")
+        {
             indices.push("/proc/filesystems expose hostfs".into());
         }
     }
     if indices.is_empty() {
         return None;
     }
-    let level = if indices.len() >= 2 {
-        Level::Lu
-    } else {
-        Level::Declare
-    };
     Some(Detection {
         name: "uml".into(),
-        level,
+        level: Level::Lu,
         indices,
-        false_positives: vec!["chaîne 'uml' présente pour une autre raison (rare)".into()],
+        false_positives: vec![
+            "hostfs monté hors UML (rare, module noyau)".into(),
+            "chaîne 'User Mode Linux' présente dans un noyau non-UML (très improbable)".into(),
+        ],
     })
 }
 
@@ -460,9 +544,7 @@ fn detect_container(ctx: &Context) -> Option<Detection> {
     if path_exists(&ctx.roots.root.join(".dockerenv")) {
         indices.push("/.dockerenv présent".into());
     }
-    if path_exists(&ctx.roots.run.join(".containerenv"))
-        || path_exists(&ctx.roots.root.join("run/.containerenv"))
-    {
+    if path_exists(&ctx.roots.run.join(".containerenv")) {
         indices.push("/run/.containerenv présent".into());
     }
     if let Ok(cg) = read_to_string(&ctx.roots.proc.join("1/cgroup")) {
@@ -484,20 +566,19 @@ fn detect_container(ctx: &Context) -> Option<Detection> {
         }
     }
     if let Some(v) = ctx.env.get("container") {
-        indices.push(format!("env:container={v}"));
+        let vl = v.to_ascii_lowercase();
+        if !matches!(vl.as_str(), "0" | "false" | "no" | "") {
+            indices.push(format!("env:container={v}"));
+        }
+        // container=0 : rejeté, pas un indice.
     }
     if indices.is_empty() {
         return None;
     }
-    let strong = indices.iter().any(|i| {
-        i.starts_with("/.")
-            || i.contains(".containerenv")
-            || i.contains("/proc/1/cgroup")
-            || i.contains("/proc/self/cgroup")
-    });
+    let non_env = indices.iter().any(|i| !i.starts_with("env:container"));
     Some(Detection {
         name: "conteneur".into(),
-        level: if strong { Level::Lu } else { Level::Declare },
+        level: env_only_level(non_env),
         indices,
         false_positives: vec![
             "marqueurs de conteneur résiduels dans une image".into(),
@@ -518,7 +599,7 @@ fn detect_ssh(ctx: &Context) -> Option<Detection> {
     }
     Some(Detection {
         name: "ssh".into(),
-        level: Level::Declare,
+        level: Level::Declare, // variables d'environnement seules
         indices,
         false_positives: vec!["variables SSH exportées manuellement hors session SSH".into()],
     })

@@ -15,14 +15,15 @@ pub fn collect(ctx: &Context) -> ContextResult {
     let hostname = collect_hostname(ctx, &mut conflicts);
     let user = collect_user(ctx);
     let shell = collect_shell(ctx);
-    let terminal = collect_terminal(ctx, &mut conflicts);
+    let (terminal_type, tty_path) = collect_terminal(ctx, &mut conflicts);
 
     ContextResult {
         info: ContextInfo {
             user,
             hostname,
             shell,
-            terminal,
+            terminal_type,
+            tty_path,
         },
         conflicts,
     }
@@ -66,9 +67,12 @@ fn collect_hostname(ctx: &Context, conflicts: &mut Vec<Conflict>) -> Field<Strin
                 note: "hostname noyau et $HOSTNAME divergent ; valeurs rapportées sans arbitrage"
                     .into(),
             });
-            Field::unknown(
+            // État conflit explicite : deux valeurs connues, aucune n'est choisie.
+            // Niveau = minimum des candidats (la fiabilité du champ est bornée par la plus faible).
+            Field::conflict(
+                Level::Lu.min(Level::Declare),
                 Provenance::new(proc_path.to_string_lossy(), "hostname: conflit proc vs env")
-                    .with_limit("conflit: voir champs conflicts"),
+                    .with_limit("conflit explicite: voir objet conflicts (aucun arbitrage)"),
             )
         }
         (Some(p), _) => Field::known(
@@ -104,7 +108,7 @@ fn collect_hostname(ctx: &Context, conflicts: &mut Vec<Conflict>) -> Field<Strin
 }
 
 fn collect_user(ctx: &Context) -> Field<String> {
-    // Prefer env name (declare) but be explicit. Also include uid as limit when known.
+    // Nom déclaré par l'env (DÉCLARÉ) ; euid lu séparément comme limite.
     let uid = ctx.euid.map(|u| u.to_string());
     let name = ctx
         .env
@@ -145,10 +149,9 @@ fn collect_user(ctx: &Context) -> Field<String> {
 }
 
 fn collect_shell(ctx: &Context) -> Field<String> {
-    // $SHELL is the configured login shell (declared). Parent comm is the running process.
+    // $SHELL est le shell de connexion configuré (déclaré) ; comm du parent = processus réel.
     if let Some(shell) = ctx.env.get("SHELL").filter(|s| !s.is_empty()) {
         let mut p = Provenance::new("env:SHELL", "variable d'environnement SHELL");
-        // enrich with parent comm if available
         if let Some(ppid) = ctx.ppid {
             let comm_path = ctx.roots.proc.join(ppid.to_string()).join("comm");
             if let Ok(comm) = read_to_string_trim(&comm_path) {
@@ -160,7 +163,7 @@ fn collect_shell(ctx: &Context) -> Field<String> {
         p = p.with_limit("shell déclaré, pas forcément le processus shell courant");
         return Field::known(shell.to_string(), Level::Declare, p);
     }
-    // fallback to parent comm
+    // Repli : comm du processus parent.
     if let Some(ppid) = ctx.ppid {
         let comm_path = ctx.roots.proc.join(ppid.to_string()).join("comm");
         if let Ok(comm) = read_to_string_trim(&comm_path) {
@@ -180,7 +183,12 @@ fn collect_shell(ctx: &Context) -> Field<String> {
     )
 }
 
-fn collect_terminal(ctx: &Context, conflicts: &mut Vec<Conflict>) -> Field<String> {
+/// Terminal : `terminal_type` (DÉCLARÉ: TERM/TERM_PROGRAM/COLORTERM) et
+/// `tty_path` (LU: liens fd 0/1/2) sont deux champs distincts, jamais un pseudo-conflit.
+fn collect_terminal(
+    ctx: &Context,
+    conflicts: &mut Vec<Conflict>,
+) -> (Field<String>, Field<String>) {
     let term_env = ctx
         .env
         .get("TERM")
@@ -197,115 +205,90 @@ fn collect_terminal(ctx: &Context, conflicts: &mut Vec<Conflict>) -> Field<Strin
         .map(|s| s.to_string())
         .filter(|s| !s.is_empty());
 
-    // tty réel via /proc/self/fd/0,1,2 (pas seulement stdin)
-    let mut tty: Option<String> = None;
-    let mut tty_source = ctx.roots.proc.join("self/fd/0");
+    // TTY réel via /proc/self/fd/0,1,2 : on collecte toutes les valeurs distinctes.
+    let mut tty_obs: Vec<(String, String)> = Vec::new(); // (fd path, tty)
     for fd in ["0", "1", "2"] {
         let p = ctx.roots.proc.join(format!("self/fd/{fd}"));
         if let Ok(link) = read_link(&p) {
-            if link.starts_with("/dev/pts/") || link.starts_with("/dev/tty") {
-                tty = Some(link);
-                tty_source = p;
-                break;
+            if (link.starts_with("/dev/pts/") || link.starts_with("/dev/tty"))
+                && !tty_obs.iter().any(|(_, t)| t == &link)
+            {
+                tty_obs.push((p.to_string_lossy().into_owned(), link));
             }
         }
     }
 
-    // Build a declared terminal description
+    // terminal_type : DÉCLARÉ, jamais LU.
     let mut declared_parts: Vec<String> = Vec::new();
     if let Some(ref t) = term_program {
-        declared_parts.push(t.clone());
+        declared_parts.push(format!("TERM_PROGRAM={t}"));
     }
     if let Some(ref t) = term_env {
-        if !declared_parts.iter().any(|x| x == t) {
-            declared_parts.push(format!("TERM={t}"));
-        }
+        declared_parts.push(format!("TERM={t}"));
     }
     if let Some(ref c) = colorterm {
         declared_parts.push(format!("COLORTERM={c}"));
     }
-    let declared = if declared_parts.is_empty() {
-        None
+    let terminal_type = if declared_parts.is_empty() {
+        Field::unknown(
+            Provenance::new(
+                "env:TERM/TERM_PROGRAM/COLORTERM",
+                "variables d'environnement terminal",
+            )
+            .with_limit("aucune variable terminal déclarée"),
+        )
     } else {
-        Some(declared_parts.join(" "))
+        Field::known(
+            declared_parts.join(" "),
+            Level::Declare,
+            Provenance::new(
+                "env:TERM/TERM_PROGRAM/COLORTERM",
+                "variables d'environnement terminal (déclarées, non vérifiées)",
+            ),
+        )
     };
 
-    // Conflict case per spec: "TERM déclaré contre tty réel" - when TERM claims a terminal
-    // but there is no real tty (e.g. pipe/non-tty), or TERM is dumb/missing while tty exists.
-    let has_real_tty = tty.is_some();
-    let term_claims_interactive = term_env
-        .as_ref()
-        .map(|t| t != "dumb" && !t.is_empty())
-        .unwrap_or(false);
-
-    if let (Some(t), false) = (&term_env, has_real_tty) {
-        if term_claims_interactive {
-            conflicts.push(Conflict {
-                field: "context.terminal".into(),
-                candidates: vec![
-                    Candidate {
-                        value: format!("TERM={t}"),
-                        level: Level::Declare,
-                        source: "env:TERM".into(),
-                        method: "variable d'environnement TERM".into(),
-                        freshness: "collecte".into(),
-                        limits: vec!["déclaré par l'environnement".into()],
-                    },
-                    Candidate {
-                        value: "pas de tty".into(),
-                        level: Level::Lu,
-                        source: tty_source.to_string_lossy().into_owned(),
-                        method: "lecture du lien /proc/self/fd/0".into(),
-                        freshness: "collecte".into(),
-                        limits: vec!["stdin n'est pas un device tty".into()],
-                    },
-                ],
-                note: "TERM déclare un terminal interactif mais stdin n'est pas un tty ; contradiction rapportée".into(),
-            });
-            return Field::unknown(
-                Provenance::new(
-                    "env:TERM,/proc/self/fd/0",
-                    "terminal: conflit TERM vs tty réel",
-                )
-                .with_limit("conflit: voir champs conflicts"),
-            );
-        }
-    }
-
-    // Normal cases
-    if let Some(ref tty_path) = tty {
-        let mut p = Provenance::new(
-            tty_source.to_string_lossy(),
-            "lecture /proc/self/fd/{0,1,2} (tty réel)",
-        );
-        if let Some(ref d) = declared {
-            p = p.with_limit(format!("déclaré: {d}"));
-        }
-        let value = match &declared {
-            Some(d) => format!("{d} (tty {tty_path})"),
-            None => format!("tty {tty_path}"),
-        };
-        // terminal name part may be declared; tty est LU. Mixte: rapporté LU avec limite.
-        let mut p2 = p;
-        if declared.is_some() {
-            p2 = p2.with_limit(
-                "le type terminal vient de l'env (DÉCLARÉ), le tty vient de procfs (LU)",
-            );
-        }
-        return Field::known(value, Level::Lu, p2);
-    }
-
-    if let Some(d) = declared {
-        let p = Provenance::new(
-            "env:TERM/TERM_PROGRAM/COLORTERM",
-            "variables d'environnement terminal",
+    // tty_path : LU depuis procfs. Conflit explicite si fd 0/1/2 pointent vers des ttys différents.
+    let tty_path = if tty_obs.len() > 1 {
+        conflicts.push(Conflict {
+            field: "context.tty_path".into(),
+            candidates: tty_obs
+                .iter()
+                .map(|(src, tty)| Candidate {
+                    value: tty.clone(),
+                    level: Level::Lu,
+                    source: src.clone(),
+                    method: "lecture du lien /proc/self/fd/N".into(),
+                    freshness: "collecte".into(),
+                    limits: vec!["descripteur N pointe vers ce tty".into()],
+                })
+                .collect(),
+            note: "descripteurs 0/1/2 pointent vers des ttys différents ; valeurs rapportées sans arbitrage".into(),
+        });
+        Field::conflict(
+            Level::Lu,
+            Provenance::new(
+                tty_obs
+                    .iter()
+                    .map(|(s, _)| s.as_str())
+                    .collect::<Vec<_>>()
+                    .join(","),
+                "lecture /proc/self/fd/{0,1,2}: ttys divergents",
+            )
+            .with_limit("conflit explicite: voir objet conflicts (aucun arbitrage)"),
         )
-        .with_limit("aucun tty réel observé sur stdin");
-        return Field::known(d, Level::Declare, p);
-    }
+    } else if let Some((src, tty)) = tty_obs.first() {
+        Field::known(
+            tty.clone(),
+            Level::Lu,
+            Provenance::new(src.clone(), "lecture du lien /proc/self/fd/N (tty réel)"),
+        )
+    } else {
+        Field::unknown(
+            Provenance::new("proc/self/fd/{0,1,2}", "lecture des liens de descripteurs")
+                .with_limit("aucun tty réel détecté sur fd 0/1/2"),
+        )
+    };
 
-    Field::unknown(
-        Provenance::new("env:TERM,/proc/self/fd/0", "détection terminal")
-            .with_limit("ni variable TERM ni tty réel détecté"),
-    )
+    (terminal_type, tty_path)
 }

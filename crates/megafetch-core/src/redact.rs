@@ -182,8 +182,14 @@ pub fn scrub_report(report: &Report, allowlist: &[String]) -> Report {
         &red_prov,
     );
     scrub_field(
-        &mut r.context.terminal,
-        is_allowed(a, F::CONTEXT_TERMINAL),
+        &mut r.context.terminal_type,
+        is_allowed(a, F::CONTEXT_TERMINAL_TYPE),
+        &red,
+        &red_prov,
+    );
+    scrub_field(
+        &mut r.context.tty_path,
+        is_allowed(a, F::CONTEXT_TTY_PATH),
         &red,
         &red_prov,
     );
@@ -213,6 +219,16 @@ pub fn scrub_report(report: &Report, allowlist: &[String]) -> Report {
                 c
             })
             .collect();
+    }
+
+    // Détections : contiennent des valeurs d'environnement ; liées au graphe.
+    if !is_allowed(a, F::GRAPH) {
+        r.detections.clear();
+    } else {
+        for d in &mut r.detections {
+            d.indices = vec!["[redacted]".into()];
+            d.false_positives.clear();
+        }
     }
 
     // Graph: if not allowed clear; if allowed scrub labels/details/provenance to avoid leaks.

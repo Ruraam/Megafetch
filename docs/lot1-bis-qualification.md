@@ -85,3 +85,37 @@ Mesures et hash finaux: voir rapport de livraison lot 1-ter.
   - `a8d9fdf`/1-quater candidat: collect_us median=`2111`, min=`2013`, max=`2215` (all=`2178,2059,2215,2073,2143,2013,2078,2111,2066,2127`), render_us ~`42-46`
   - Conclusion: pas de régression démontrée sur A/B alterné ; la mesure 10,5 ms rapportée au lot 1-ter était une variance d'environnement/session (pas reproductible en A/B). Aucune optimisation appliquée.
 - **Qualification Termux/UML/i7-860**: toujours non exécutée.
+
+## Lot 1-sexies (bloquants E-01 à E-06)
+
+- **E-01 troncature** : `ReadText { text, truncated }` ; en cas de troncature, le texte est
+  coupé au dernier `\n` inclus (jamais de ligne inachevée) ; `truncated` propagé à tous les
+  champs issus de la lecture (total/available mémoire, affinité + compteur, modèle CPU,
+  uptime, os-release, /proc/sys/kernel/*) et agrégé dans `envelope.limitations`.
+  Tests aux offsets exacts autour de `MAX_READ_BYTES` (meminfo, status CPU, os-release, noyau).
+- **E-02 cgroup** : résolution montage/hiérarchie via `/proc/self/mountinfo` +
+  `/proc/self/cgroup` (parse `splitn(3, ':')`, ancêtres visibles jusqu'au point de montage,
+  minimum des `memory.max` finis). États explicites : `limited`, `unlimited`, `unreadable`,
+  `not_mounted`, `outside_visible_hierarchy`, `absent`. `memory.high` = limite souple
+  séparée. Fixtures hiérarchiques parent/enfant + états.
+- **E-03 terminal** : `context.terminal_type` (DÉCLARÉ, env) séparé de `context.tty_path`
+  (LU, fd 0/1/2) ; pseudo-conflit TERM sans tty supprimé ; vrai conflit tty = état
+  `conflit` explicite (jamais `INCONNU` pour deux valeurs connues). Porte 0 amendée + schéma.
+- **E-04 graphe** : toutes les couches détectées = nœuds typés (aucune élection),
+  détections exposées dans `Report` et les 3 rendus ; imbrications seulement si prouvées ;
+  `Host`, noyau hôte, noyau UML, `VisibilityBoundary` distincts ; linéarisation BFS
+  déterministe (arêtes triées), jamais l'ordre d'insertion. Cas UML+Termux et
+  PRoot+conteneur+Termux testés.
+- **E-05 provenance/niveaux** : niveau d'arête = minimum des nœuds reliés ; provenance issue
+  de l'observation réelle (`syscall:uname` en repli) ; env seule = DÉCLARÉ (PRoot, Termux,
+  conteneur ; `container=0` rejeté) ; signature UML précise (plus de `contains("uml")`) ;
+  indice fort non écrasé par une détection déclarée ; cwd en échec = INCONNU motivé ;
+  source réelle `/usr/lib/os-release` ; provenance exacte du scope disque.
+- **E-06 périmètre Android** : README + porte 0 amendée : lot 1 = Linux GNU (dont Debian
+  sous PRoot Termux) ; Termux natif Bionic = sous-lot de qualification ultérieur, FFI
+  désactivées par gardes ABI, champs `INCONNU` motivés, aucune activation par analogie,
+  aucune validation Termux revendiquée.
+
+Compteurs : 57 tests (11 CLI intégration + 8 core unitaires + 38 core intégration),
+debug et release. Les 32 tests antérieurs sont conservés (corps adaptés uniquement quand
+le mandat change la sémantique : conflit explicite, UML comme noyau, cgroup via mountinfo).

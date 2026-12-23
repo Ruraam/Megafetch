@@ -63,6 +63,7 @@ fn fixture_ctx(name: &str) -> Context {
         pid: 42,
         ppid: Some(1),
         euid: Some(1000),
+        cwd_error: None,
     }
 }
 
@@ -291,4 +292,25 @@ fn non_utf8_arg_no_panic() {
     assert!(out.status.code().is_some(), "process was signaled (panic?)");
     // bad arg should be rejected cleanly (unknown arg) not panic
     assert_eq!(out.status.code(), Some(2));
+}
+
+#[test]
+fn e04_detections_present_in_all_renders() {
+    let mut ctx = fixture_ctx("e04-render");
+    ctx.env = Env::from_pairs(vec![
+        ("USER", "alice"),
+        ("SHELL", "/bin/bash"),
+        ("TERM", "xterm"),
+        ("PROOT_TMP_DIR", "/tmp/proot"),
+    ]);
+    let report = megafetch_core::collect::collect(&ctx);
+    let json = megafetch_cli::render::json::render(&report, None);
+    let term = megafetch_cli::render::terminal::render(&report, None);
+    let ai = megafetch_cli::render::ai::render(&report, None, 4000);
+    assert!(json.contains("\"detections\""));
+    assert!(term.contains("Détections"));
+    assert!(ai.contains("detections="));
+    for out in [&json, &term, &ai] {
+        assert!(out.contains("proot"), "détection absente d'un rendu: {out}");
+    }
 }

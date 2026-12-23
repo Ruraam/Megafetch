@@ -5,10 +5,10 @@ use std::fmt;
 /// Niveau de preuve d'un champ. Jamais inventé.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Level {
-    /// Lu/observé directement (fichier, appel système) sans interprétation forte.
-    Lu,
     /// Mesuré par MegaFetch (exercice direct, mesure active).
     Mesure,
+    /// Lu/observé directement (fichier, appel système) sans interprétation forte.
+    Lu,
     /// Déclaré par l'environnement/outillage, non vérifié.
     Declare,
     /// Inconnu : absent, illisible ou hors de portée. Raison portée par la provenance.
@@ -25,6 +25,14 @@ impl Level {
             Level::Inconnu => 0,
         }
     }
+    /// Niveau le plus faible des deux (pour les arêtes : minimum des niveaux reliés).
+    pub fn min(self, other: Level) -> Level {
+        if self.rank() <= other.rank() {
+            self
+        } else {
+            other
+        }
+    }
     pub fn as_str(self) -> &'static str {
         match self {
             Level::Mesure => "MESURÉ",
@@ -38,6 +46,26 @@ impl Level {
 impl fmt::Display for Level {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())
+    }
+}
+
+/// État d'un champ : connu, inconnu (absent/illisible), ou en conflit explicite.
+/// Un conflit n'est jamais représenté comme INCONNU : les valeurs restent connues
+/// mais divergentes, et l'état le dit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FieldState {
+    Known,
+    Unknown,
+    Conflict,
+}
+
+impl FieldState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            FieldState::Known => "connu",
+            FieldState::Unknown => "inconnu",
+            FieldState::Conflict => "conflit",
+        }
     }
 }
 
@@ -68,11 +96,16 @@ impl Provenance {
     }
 }
 
-/// Un champ observé. La valeur est None quand le niveau est INCONNU (ou absent).
+/// Un champ observé.
+/// - `Known` : `value` présente.
+/// - `Unknown` : `value` absente, `level` INCONNU, raison dans la provenance.
+/// - `Conflict` : `value` absente (aucun arbitrage), `level` = meilleur niveau des
+///   candidats, détails dans `Conflict` du rapport.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Field<T> {
     pub value: Option<T>,
     pub level: Level,
+    pub state: FieldState,
     pub provenance: Provenance,
 }
 
@@ -81,6 +114,7 @@ impl<T> Field<T> {
         Self {
             value: Some(value),
             level,
+            state: FieldState::Known,
             provenance,
         }
     }
@@ -88,11 +122,21 @@ impl<T> Field<T> {
         Self {
             value: None,
             level: Level::Inconnu,
+            state: FieldState::Unknown,
+            provenance,
+        }
+    }
+    /// Champ en conflit : deux valeurs connues divergent, aucun arbitrage silencieux.
+    pub fn conflict(best_level: Level, provenance: Provenance) -> Self {
+        Self {
+            value: None,
+            level: best_level,
+            state: FieldState::Conflict,
             provenance,
         }
     }
     pub fn is_known(&self) -> bool {
-        self.value.is_some()
+        self.state == FieldState::Known && self.value.is_some()
     }
 }
 

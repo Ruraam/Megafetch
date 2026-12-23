@@ -55,6 +55,7 @@ pub struct Node {
     pub id: String,
     pub kind: NodeKind,
     pub label: String,
+    pub level: Level,
     pub details: Vec<(String, String)>,
 }
 
@@ -91,48 +92,54 @@ impl Graph {
         self.edges.push(edge);
     }
 
-    /// Chemin linéarisé jusqu'au processus courant : suit les arêtes vers le haut
-    /// (runs_on, shares_kernel, intercepts_syscalls, presents_via, depends_on)
-    /// depuis le terminal/shell vers la frontière, en ordre déterministe.
-    pub fn linearized_path(&self) -> Vec<&Node> {
+    /// Parcours explicite en largeur (BFS) depuis le terminal (ou le shell),
+    /// arêtes triées par (type, cible) : jamais l'ordre d'insertion.
+    /// Retourne (profondeur, nœud) dans l'ordre de visite déterministe.
+    pub fn linearized_tree(&self) -> Vec<(usize, &Node)> {
         let start = self
             .nodes
             .iter()
             .find(|n| n.id == "terminal")
             .or_else(|| self.nodes.iter().find(|n| n.id == "shell"))
-            .or_else(|| self.nodes.iter().find(|n| n.kind == NodeKind::Environment))
-            .or_else(|| self.nodes.iter().find(|n| n.id == "kernel"));
-        let mut out: Vec<&Node> = Vec::new();
-        let mut cur: Option<&str> = start.map(|n| n.id.as_str());
-        let mut seen: Vec<String> = Vec::new();
-        while let Some(id) = cur {
-            if seen.iter().any(|s| s == id) {
-                break;
+            .or_else(|| self.nodes.iter().find(|n| n.id == "host"));
+        let mut out: Vec<(usize, &Node)> = Vec::new();
+        let mut visited: Vec<String> = Vec::new();
+        let mut queue: std::collections::VecDeque<(&Node, usize)> =
+            std::collections::VecDeque::new();
+        if let Some(start) = start {
+            queue.push_back((start, 0));
+        }
+        while let Some((node, depth)) = queue.pop_front() {
+            if visited.iter().any(|v| v == &node.id) {
+                continue;
             }
-            seen.push(id.to_string());
-            if let Some(node) = self.nodes.iter().find(|n| n.id == id) {
-                out.push(node);
-                let next = self
-                    .edges
-                    .iter()
-                    .find(|e| {
-                        e.from == id
-                            && matches!(
-                                e.kind,
-                                EdgeKind::RunsOn
-                                    | EdgeKind::PresentsVia
-                                    | EdgeKind::DependsOn
-                                    | EdgeKind::SharesKernel
-                                    | EdgeKind::InterceptsSyscalls
-                            )
-                    })
-                    .map(|e| e.to.as_str());
-                cur = next;
-            } else {
-                break;
+            visited.push(node.id.clone());
+            out.push((depth, node));
+            let mut children: Vec<&Edge> =
+                self.edges.iter().filter(|e| e.from == node.id).collect();
+            children.sort_by(|a, b| {
+                (edge_rank(&a.kind), a.to.as_str()).cmp(&(edge_rank(&b.kind), b.to.as_str()))
+            });
+            for e in children {
+                if let Some(n) = self.nodes.iter().find(|n| n.id == e.to) {
+                    if !visited.iter().any(|v| v == &n.id) {
+                        queue.push_back((n, depth + 1));
+                    }
+                }
             }
         }
         out
+    }
+}
+
+fn edge_rank(k: &EdgeKind) -> u8 {
+    match k {
+        EdgeKind::RunsOn => 0,
+        EdgeKind::InterceptsSyscalls => 1,
+        EdgeKind::SharesKernel => 2,
+        EdgeKind::Mounts => 3,
+        EdgeKind::DependsOn => 4,
+        EdgeKind::PresentsVia => 5,
     }
 }
 

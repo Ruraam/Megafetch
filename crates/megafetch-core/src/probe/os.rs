@@ -1,17 +1,26 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use crate::model::{Field, Provenance};
-use crate::probe::{parse_os_release, read_to_string, read_to_string_trim, Context};
+use crate::probe::{parse_os_release, read_to_string_meta, read_to_string_trim_meta, Context};
 use crate::report::{KernelInfo, SystemInfo};
 
 pub fn collect_system(ctx: &Context) -> SystemInfo {
-    let os_release_path = ctx.roots.etc.join("os-release");
-    let content = read_to_string(&os_release_path)
-        .or_else(|_| read_to_string(&ctx.roots.root.join("usr/lib/os-release")));
+    // Source réelle : /etc/os-release, puis /usr/lib/os-release (provenance exacte du fichier lu).
+    let etc_path = ctx.roots.etc.join("os-release");
+    let usr_path = ctx.roots.root.join("usr/lib/os-release");
+    let (content, os_release_path) = match read_to_string_meta(&etc_path) {
+        Ok(r) => (Ok(r), etc_path.clone()),
+        Err(e1) => match read_to_string_meta(&usr_path) {
+            Ok(r) => (Ok(r), usr_path.clone()),
+            Err(e2) => (Err(format!("{e1}; repli {e2}")), etc_path.clone()),
+        },
+    };
     match content {
-        Ok(text) => {
-            let map = parse_os_release(&text);
+        Ok(rt) => {
+            let text = &rt.text;
+            let map = parse_os_release(text);
             let source = os_release_path.to_string_lossy().into_owned();
+            let trunc = rt.truncated;
             let name = map
                 .get("PRETTY_NAME")
                 .cloned()
@@ -22,13 +31,19 @@ pub fn collect_system(ctx: &Context) -> SystemInfo {
                 .or_else(|| map.get("VERSION").cloned());
             let id = map.get("ID").cloned();
             SystemInfo {
-                os_name: field_from_option(name, &source, "lecture os-release PRETTY_NAME/NAME"),
+                os_name: field_from_option(
+                    name,
+                    &source,
+                    "lecture os-release PRETTY_NAME/NAME",
+                    trunc,
+                ),
                 os_version: field_from_option(
                     version,
                     &source,
                     "lecture os-release VERSION_ID/VERSION",
+                    trunc,
                 ),
-                os_id: field_from_option(id, &source, "lecture os-release ID"),
+                os_id: field_from_option(id, &source, "lecture os-release ID", trunc),
             }
         }
         Err(e) => {
@@ -48,9 +63,9 @@ pub fn collect_system(ctx: &Context) -> SystemInfo {
 
 pub fn collect_kernel(ctx: &Context) -> KernelInfo {
     let proc = &ctx.roots.proc;
-    let ostype = read_to_string_trim(&proc.join("sys/kernel/ostype"));
-    let osrelease = read_to_string_trim(&proc.join("sys/kernel/osrelease"));
-    let version = read_to_string_trim(&proc.join("sys/kernel/version"));
+    let ostype = read_to_string_trim_meta(&proc.join("sys/kernel/ostype"));
+    let osrelease = read_to_string_trim_meta(&proc.join("sys/kernel/osrelease"));
+    let version = read_to_string_trim_meta(&proc.join("sys/kernel/version"));
 
     // Repli syscall uname(2) si procfs refusé (dégradation honnête, cas PRoot observé).
     let uname_fb = if ostype.is_err() || osrelease.is_err() || version.is_err() {
@@ -59,102 +74,21 @@ pub fn collect_kernel(ctx: &Context) -> KernelInfo {
         None
     };
 
-    let name = match ostype {
-        Ok(v) => Field::known(
-            v,
-            crate::model::Level::Lu,
-            Provenance::new(
-                proc.join("sys/kernel/ostype")
-                    .to_string_lossy()
-                    .into_owned(),
-                "lecture procfs",
-            ),
-        ),
-        Err(e) => match uname_fb.as_ref().and_then(|u| u.sysname.clone()) {
-            Some(v) => Field::known(
-                v,
-                crate::model::Level::Lu,
-                Provenance::new(
-                    "syscall:uname",
-                    "appel système uname(2) (repli procfs refusé)",
-                )
-                .with_limit(format!("procfs refusé: {e}")),
-            ),
-            None => Field::unknown(
-                Provenance::new(
-                    proc.join("sys/kernel/ostype")
-                        .to_string_lossy()
-                        .into_owned(),
-                    "lecture procfs",
-                )
-                .with_limit(format!("{e}; repli uname(2) indisponible")),
-            ),
-        },
-    };
-    let release = match osrelease {
-        Ok(v) => Field::known(
-            v,
-            crate::model::Level::Lu,
-            Provenance::new(
-                proc.join("sys/kernel/osrelease")
-                    .to_string_lossy()
-                    .into_owned(),
-                "lecture procfs",
-            ),
-        ),
-        Err(e) => match uname_fb.as_ref().and_then(|u| u.release.clone()) {
-            Some(v) => Field::known(
-                v,
-                crate::model::Level::Lu,
-                Provenance::new(
-                    "syscall:uname",
-                    "appel système uname(2) (repli procfs refusé)",
-                )
-                .with_limit(format!("procfs refusé: {e}")),
-            ),
-            None => Field::unknown(
-                Provenance::new(
-                    proc.join("sys/kernel/osrelease")
-                        .to_string_lossy()
-                        .into_owned(),
-                    "lecture procfs",
-                )
-                .with_limit(format!("{e}; repli uname(2) indisponible")),
-            ),
-        },
-    };
-    let kversion = match version {
-        Ok(v) => Field::known(
-            v,
-            crate::model::Level::Lu,
-            Provenance::new(
-                proc.join("sys/kernel/version")
-                    .to_string_lossy()
-                    .into_owned(),
-                "lecture procfs",
-            ),
-        ),
-        Err(e) => match uname_fb.as_ref().and_then(|u| u.version.clone()) {
-            Some(v) => Field::known(
-                v,
-                crate::model::Level::Lu,
-                Provenance::new(
-                    "syscall:uname",
-                    "appel système uname(2) (repli procfs refusé)",
-                )
-                .with_limit(format!("procfs refusé: {e}")),
-            ),
-            None => Field::unknown(
-                Provenance::new(
-                    proc.join("sys/kernel/version")
-                        .to_string_lossy()
-                        .into_owned(),
-                    "lecture procfs",
-                )
-                .with_limit(format!("{e}; repli uname(2) indisponible")),
-            ),
-        },
-    };
+    let name = text_field(
+        &proc.join("sys/kernel/ostype"),
+        ostype,
+        uname_fb.as_ref().and_then(|u| u.sysname.clone()),
+    );
+    let release = text_field(
+        &proc.join("sys/kernel/osrelease"),
+        osrelease,
+        uname_fb.as_ref().and_then(|u| u.release.clone()),
+    );
+    let kversion = text_field(
+        &proc.join("sys/kernel/version"),
+        version,
+        uname_fb.as_ref().and_then(|u| u.version.clone()),
+    );
 
     let arch = detect_arch(ctx, uname_fb.as_ref().and_then(|u| u.machine.clone()));
 
@@ -163,6 +97,45 @@ pub fn collect_kernel(ctx: &Context) -> KernelInfo {
         release,
         version: kversion,
         architecture: arch,
+    }
+}
+
+/// Champ texte lu depuis procfs, avec repli uname(2) motivé et propagation de troncature.
+fn text_field(
+    proc_path: &std::path::Path,
+    res: Result<crate::probe::ReadText, String>,
+    uname_val: Option<String>,
+) -> Field<String> {
+    match res {
+        Ok(rt) => {
+            let mut p = Provenance::new(proc_path.to_string_lossy().into_owned(), "lecture procfs");
+            if rt.truncated {
+                p = p.with_limit(crate::probe::truncation_limit());
+            }
+            Field::known(
+                rt.text
+                    .trim_end_matches('\n')
+                    .trim_end_matches('\r')
+                    .to_string(),
+                crate::model::Level::Lu,
+                p,
+            )
+        }
+        Err(e) => match uname_val {
+            Some(v) => Field::known(
+                v,
+                crate::model::Level::Lu,
+                Provenance::new(
+                    "syscall:uname",
+                    "appel système uname(2) (repli procfs refusé)",
+                )
+                .with_limit(format!("procfs refusé: {e}")),
+            ),
+            None => Field::unknown(
+                Provenance::new(proc_path.to_string_lossy().into_owned(), "lecture procfs")
+                    .with_limit(format!("{e}; repli uname(2) indisponible")),
+            ),
+        },
     }
 }
 
@@ -246,12 +219,27 @@ fn arch_from_elf(bytes: &[u8]) -> Option<String> {
     Some(name.to_string())
 }
 
-fn field_from_option(val: Option<String>, source: &str, method: &str) -> Field<String> {
+fn field_from_option(
+    val: Option<String>,
+    source: &str,
+    method: &str,
+    truncated: bool,
+) -> Field<String> {
     match val {
         Some(v) if !v.is_empty() => {
-            Field::known(v, crate::model::Level::Lu, Provenance::new(source, method))
+            let mut p = Provenance::new(source, method);
+            if truncated {
+                p = p.with_limit(crate::probe::truncation_limit());
+            }
+            Field::known(v, crate::model::Level::Lu, p)
         }
-        _ => Field::unknown(Provenance::new(source, method).with_limit("champ absent")),
+        _ => {
+            let mut p = Provenance::new(source, method).with_limit("champ absent");
+            if truncated {
+                p = p.with_limit(crate::probe::truncation_limit());
+            }
+            Field::unknown(p)
+        }
     }
 }
 

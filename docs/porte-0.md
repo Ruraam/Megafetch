@@ -96,3 +96,34 @@ Un test coûteux ou à effet de bord est opt-in et annoncé avant exécution.
 | Licence | **GPL-3.0, arbitrée par Rom le 2026-12-23** (Muse recommandait MIT pour l'embarquement ; Rom a choisi la protection contre les forks propriétaires). |
 
 Porte 0 franchie par ce gel. Lot 1 uniquement sur GO distinct de Rom.
+
+## 10. Amendement lot 1 (autorisé par Rom, 2026-12-23)
+
+Ce qui précède reste le texte gelé de la porte 0 ; cet amendement le synchronise
+avec l'implémentation du lot 1, sans le réécrire.
+
+- **Conflits (§3)** : un vrai conflit est un état explicite `conflit` du champ
+  (pas `INCONNU` : les valeurs connues restent connues et divergentes), avec objet
+  `conflict` (candidats, sources, fraîcheur, limites) et aucun arbitrage. Le niveau
+  du champ en conflit est le minimum des niveaux candidats. Une différence de
+  périmètre n'est pas un conflit : `cpuinfo` (CPU exposés) contre affinité du
+  processus (`Cpus_allowed_list`) = deux périmètres, pas un conflit.
+- **Terminal** : `context.terminal_type` (DÉCLARÉ : TERM/TERM_PROGRAM/COLORTERM)
+  et `context.tty_path` (LU : liens fd 0/1/2) sont deux champs distincts ; un TERM
+  sans tty n'est pas un conflit. Un vrai conflit tty (fds pointant vers des ttys
+  différents) est un état `conflit` explicite.
+- **Graphe** : toutes les couches détectées sont des nœuds typés (aucune élection
+  par priorité) ; les imbrications ne sont ajoutées que si prouvées ; `Host`,
+  noyau hôte, noyau UML et frontière de visibilité sont distincts ; la
+  linéarisation est un parcours explicite (BFS, arêtes triées), jamais l'ordre
+  d'insertion.
+- **Niveaux** : variable d'environnement seule = DÉCLARÉ, jamais LU ; le niveau
+  d'une arête est le minimum des niveaux reliés ; la provenance reflète
+  l'observation réelle (`syscall:uname` quand c'est le repli).
+- **Plates-formes** : le lot 1 supporte Linux GNU, dont Debian sous PRoot dans
+  Termux, et UML. **Termux natif (Bionic) est un sous-lot de qualification
+  ultérieur** : `statvfs`/`uname` y sont désactivées par gardes ABI et les champs
+  concernés restent `INCONNU` motivés, sans activation par analogie.
+- **Troncature** : une lecture bornée tronquée ne livre jamais de ligne inachevée ;
+  la troncature est portée par la provenance du champ (`truncated=true`,
+  plafond 256 KiB) et agrégée dans `envelope.limitations`, jamais dans la valeur.

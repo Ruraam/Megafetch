@@ -59,13 +59,26 @@ pub fn collect(ctx: &Context) -> CpuResult {
         .and_then(|s| parse_status_field(&s.text, "Cpus_allowed_list"));
     let affinity_count = affinity_list.as_ref().and_then(|s| count_cpuset(s));
 
-    let (affinity_allowed_count, mut conflicts) = resolve_cores(
+    let (mut affinity_allowed_count, mut conflicts) = resolve_cores(
         cpuinfo_count,
         &cpuinfo_path.to_string_lossy(),
         affinity_count,
         affinity_list.as_deref(),
         &status_path.to_string_lossy(),
     );
+    // E-01 : toute valeur issue d'une lecture tronquée porte la limite.
+    if status_truncated {
+        affinity_allowed_count.provenance = affinity_allowed_count
+            .provenance
+            .clone()
+            .with_limit(truncation_limit());
+    }
+    if cpuinfo_truncated {
+        affinity_allowed_count.provenance = affinity_allowed_count
+            .provenance
+            .clone()
+            .with_limit(format!("cpuinfo tronqué: {}", truncation_limit()));
+    }
 
     let affinity = match affinity_list {
         Some(v) => {
@@ -130,9 +143,11 @@ fn count_cpuinfo_processors(content: &str) -> Option<u32> {
     let mut count: u32 = 0;
     let mut found = false;
     for line in content.lines() {
-        if line.starts_with("processor") && line.contains(':') {
-            count += 1;
-            found = true;
+        if let Some((k, _)) = line.split_once(':') {
+            if k.trim() == "processor" {
+                count += 1;
+                found = true;
+            }
         }
     }
     if found {
