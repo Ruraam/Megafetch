@@ -337,8 +337,16 @@ fn hard_fields(
 fn soft_fields(chain: &Chain, label: &str, dirs: &[PathBuf]) -> (Field<u64>, Field<String>) {
     let base = format!("{label} (limite souple, {} ancêtre(s))", dirs.len());
     if !chain.unreadable.is_empty() {
-        let p = Provenance::new(&base, "lecture memory.high/soft_limit")
+        // Priorité à unreadable, sans perdre les ancêtres sans fichier (comme hard_fields).
+        let mut p = Provenance::new(&base, "lecture memory.high/soft_limit")
             .with_limit(format!("state=unreadable: {}", chain.unreadable.join("; ")));
+        if !chain.missing.is_empty() {
+            p = p.with_limit(format!(
+                "{} ancêtre(s) sans fichier: {}",
+                chain.missing.len(),
+                chain.missing.join("; ")
+            ));
+        }
         return (
             Field::unknown(p.clone()),
             Field::known("state=unreadable".into(), Level::Lu, p),

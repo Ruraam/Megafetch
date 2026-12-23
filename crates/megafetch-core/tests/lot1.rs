@@ -1370,3 +1370,28 @@ fn e04_uml_hostfs_only_is_declared_with_false_positive_label() {
         n.label
     );
 }
+
+#[test]
+fn micro_soft_unreadable_keeps_missing_ancestors() {
+    let (_root, ctx) = base_fixture("micro-soft-unreadable");
+    let mp = ctx.roots.sys.join("fs/cgroup");
+    fs::create_dir_all(mp.join("a/b/memory.high")).unwrap(); // répertoire => lecture illisible
+    write(
+        &ctx.roots.proc.join("self/mountinfo"),
+        &format!("30 1 0:26 / {} rw - cgroup2 cgroup rw\n", mp.display()),
+    );
+    write(&ctx.roots.proc.join("self/cgroup"), "0::/a/b\n");
+    // memory.high absent à la racine et en a : ancêtres manquants.
+    let r = megafetch_core::collect::collect(&ctx);
+    // La priorité reste unreadable.
+    assert_eq!(
+        r.memory.soft_limit_source.value.as_deref(),
+        Some("state=unreadable")
+    );
+    let limits = r.memory.soft_limit_kib.provenance.limits.join(" ");
+    assert!(limits.contains("state=unreadable"), "{limits}");
+    assert!(
+        limits.contains("sans fichier"),
+        "ancêtres manquants perdus: {limits}"
+    );
+}
