@@ -13,12 +13,16 @@ pub fn collect(ctx: &Context) -> MemoryInfo {
     let meminfo_truncated = meminfo_r.as_ref().map(|r| r.truncated).unwrap_or(false);
     let meminfo = meminfo_r.map(|r| r.text);
 
-    let (total, available) = match &meminfo {
-        Ok(s) => (
-            parse_meminfo_kib(s, "MemTotal"),
-            parse_meminfo_kib(s, "MemAvailable").or_else(|| parse_meminfo_kib(s, "MemFree")),
-        ),
-        Err(_) => (None, None),
+    let (total, available, memfree_fallback) = match &meminfo {
+        Ok(s) => {
+            let t = parse_meminfo_kib(s, "MemTotal");
+            if let Some(v) = parse_meminfo_kib(s, "MemAvailable") {
+                (t, Some(v), false)
+            } else {
+                (t, parse_meminfo_kib(s, "MemFree"), true)
+            }
+        }
+        Err(_) => (None, None, false),
     };
 
     let total_field = match total {
@@ -48,8 +52,17 @@ pub fn collect(ctx: &Context) -> MemoryInfo {
         Some(v) => {
             let mut p = Provenance::new(
                 meminfo_path.to_string_lossy(),
-                "lecture /proc/meminfo MemAvailable/MemFree",
+                if memfree_fallback {
+                    "lecture /proc/meminfo MemFree (repli: MemAvailable absent)"
+                } else {
+                    "lecture /proc/meminfo MemAvailable"
+                },
             );
+            if memfree_fallback {
+                p = p.with_limit(
+                    "MemAvailable absent, repli sur MemFree (moins précis)".to_string(),
+                );
+            }
             if meminfo_truncated {
                 p = p.with_limit(truncation_limit());
             }

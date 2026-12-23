@@ -197,11 +197,19 @@ fn collect_terminal(ctx: &Context, conflicts: &mut Vec<Conflict>) -> Field<Strin
         .map(|s| s.to_string())
         .filter(|s| !s.is_empty());
 
-    // tty réel via /proc/self/fd/0
-    let fd0 = ctx.roots.proc.join("self/fd/0");
-    let tty = read_link(&fd0)
-        .ok()
-        .filter(|s| s.starts_with("/dev/pts/") || s.starts_with("/dev/tty"));
+    // tty réel via /proc/self/fd/0,1,2 (pas seulement stdin)
+    let mut tty: Option<String> = None;
+    let mut tty_source = ctx.roots.proc.join("self/fd/0");
+    for fd in ["0", "1", "2"] {
+        let p = ctx.roots.proc.join(format!("self/fd/{fd}"));
+        if let Ok(link) = read_link(&p) {
+            if link.starts_with("/dev/pts/") || link.starts_with("/dev/tty") {
+                tty = Some(link);
+                tty_source = p;
+                break;
+            }
+        }
+    }
 
     // Build a declared terminal description
     let mut declared_parts: Vec<String> = Vec::new();
@@ -246,7 +254,7 @@ fn collect_terminal(ctx: &Context, conflicts: &mut Vec<Conflict>) -> Field<Strin
                     Candidate {
                         value: "pas de tty".into(),
                         level: Level::Lu,
-                        source: fd0.to_string_lossy().into_owned(),
+                        source: tty_source.to_string_lossy().into_owned(),
                         method: "lecture du lien /proc/self/fd/0".into(),
                         freshness: "collecte".into(),
                         limits: vec!["stdin n'est pas un device tty".into()],
@@ -266,7 +274,10 @@ fn collect_terminal(ctx: &Context, conflicts: &mut Vec<Conflict>) -> Field<Strin
 
     // Normal cases
     if let Some(ref tty_path) = tty {
-        let mut p = Provenance::new(fd0.to_string_lossy(), "lecture /proc/self/fd/0 (tty réel)");
+        let mut p = Provenance::new(
+            tty_source.to_string_lossy(),
+            "lecture /proc/self/fd/{0,1,2} (tty réel)",
+        );
         if let Some(ref d) = declared {
             p = p.with_limit(format!("déclaré: {d}"));
         }

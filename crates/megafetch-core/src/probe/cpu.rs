@@ -173,10 +173,11 @@ fn count_cpuset(list: &str) -> Option<u32> {
             if end < start {
                 return None;
             }
-            total += end - start + 1;
+            let span = end.checked_sub(start)?.checked_add(1)?;
+            total = total.checked_add(span)?;
         } else {
             let _: u32 = part.parse().ok()?;
-            total += 1;
+            total = total.checked_add(1)?;
         }
     }
     Some(total)

@@ -3,7 +3,14 @@
 use megafetch_core::collect;
 use megafetch_core::model::RedactionState;
 use megafetch_core::probe::Context;
+use std::io::{self, Write};
 use std::process::ExitCode;
+
+fn print_out(s: &str) {
+    let mut out = io::stdout().lock();
+    let _ = out.write_all(s.as_bytes());
+    let _ = out.flush();
+}
 
 fn main() -> ExitCode {
     // args_os() évite le panic de std::env::args() sur argv non-UTF-8.
@@ -21,15 +28,15 @@ fn main() -> ExitCode {
         }
     };
     if args.help {
-        print!("{}", megafetch_cli::args::usage());
+        print_out(megafetch_cli::args::usage());
         return ExitCode::SUCCESS;
     }
     if args.version {
-        println!(
-            "megafetch {} (schéma {})",
+        print_out(&format!(
+            "megafetch {} (schéma {})\n",
             megafetch_core::VERSION,
             megafetch_core::SCHEMA_VERSION
-        );
+        ));
         return ExitCode::SUCCESS;
     }
 
@@ -70,6 +77,6 @@ fn main() -> ExitCode {
             megafetch_cli::render::ai::render(&report, allowlist, budget)
         }
     };
-    print!("{output}");
+    print_out(&output);
     ExitCode::SUCCESS
 }

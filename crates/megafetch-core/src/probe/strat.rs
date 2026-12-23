@@ -535,6 +535,10 @@ fn detect_ci(ctx: &Context) -> Option<Detection> {
         "CIRCLECI",
     ] {
         if let Some(v) = ctx.env.get(k) {
+            let vl = v.to_ascii_lowercase();
+            if k == "CI" && matches!(vl.as_str(), "false" | "0" | "no" | "") {
+                continue;
+            }
             indices.push(format!("env:{k}={v}"));
         }
     }

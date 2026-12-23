@@ -3,7 +3,7 @@
 use std::fmt;
 
 /// Niveau de preuve d'un champ. Jamais inventé.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Level {
     /// Lu/observé directement (fichier, appel système) sans interprétation forte.
     Lu,
@@ -16,6 +16,15 @@ pub enum Level {
 }
 
 impl Level {
+    /// Ordre explicite de confiance (plus haut = plus fort). Pas de dérivation Ord implicite.
+    pub fn rank(self) -> u8 {
+        match self {
+            Level::Mesure => 3,
+            Level::Lu => 2,
+            Level::Declare => 1,
+            Level::Inconnu => 0,
+        }
+    }
     pub fn as_str(self) -> &'static str {
         match self {
             Level::Mesure => "MESURÉ",
