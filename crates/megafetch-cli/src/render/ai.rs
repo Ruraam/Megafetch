@@ -1,0 +1,254 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+use megafetch_core::model::Field;
+use megafetch_core::redact::is_allowed;
+use megafetch_core::report::{field_names as F, Report};
+
+pub fn render(report: &Report, allowlist: Option<&[String]>, budget: usize) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    lines.push(format!(
+        "megafetch schema={} v={}",
+        report.envelope.schema_version, report.envelope.megafetch_version
+    ));
+
+    // strat path
+    if is_allowed(allowlist, F::GRAPH) {
+        let path = report.graph.linearized_path();
+        let names: Vec<String> = path
+            .iter()
+            .map(|n| format!("{}:{}", n.kind.as_str(), n.label))
+            .collect();
+        lines.push(format!("strat={}", names.join(" -> ")));
+    }
+
+    push_str(
+        &mut lines,
+        "system.os",
+        &report.system.os_name,
+        allowlist,
+        F::SYSTEM_OS_NAME,
+    );
+    push_str(
+        &mut lines,
+        "kernel.name",
+        &report.kernel.name,
+        allowlist,
+        F::KERNEL_NAME,
+    );
+    push_str(
+        &mut lines,
+        "kernel.release",
+        &report.kernel.release,
+        allowlist,
+        F::KERNEL_RELEASE,
+    );
+    push_str(
+        &mut lines,
+        "kernel.arch",
+        &report.kernel.architecture,
+        allowlist,
+        F::KERNEL_ARCHITECTURE,
+    );
+    push_str(
+        &mut lines,
+        "cpu.model",
+        &report.cpu.model,
+        allowlist,
+        F::CPU_MODEL,
+    );
+    push_u32(
+        &mut lines,
+        "cpu.cores_visible",
+        &report.cpu.cores_visible,
+        allowlist,
+        F::CPU_CORES_VISIBLE,
+    );
+    push_u64(
+        &mut lines,
+        "mem.total_kib",
+        &report.memory.total_kib,
+        allowlist,
+        F::MEMORY_TOTAL_KIB,
+    );
+    push_u64(
+        &mut lines,
+        "mem.available_kib",
+        &report.memory.available_kib,
+        allowlist,
+        F::MEMORY_AVAILABLE_KIB,
+    );
+    push_u64(
+        &mut lines,
+        "mem.scope_limit_kib",
+        &report.memory.scope_limit_kib,
+        allowlist,
+        F::MEMORY_SCOPE_LIMIT_KIB,
+    );
+    push_u64(
+        &mut lines,
+        "disk.total_bytes",
+        &report.disk.total_bytes,
+        allowlist,
+        F::DISK_TOTAL_BYTES,
+    );
+    push_u64(
+        &mut lines,
+        "disk.free_bytes",
+        &report.disk.free_bytes,
+        allowlist,
+        F::DISK_FREE_BYTES,
+    );
+    push_u64(
+        &mut lines,
+        "uptime.seconds",
+        &report.uptime.seconds,
+        allowlist,
+        F::UPTIME_SECONDS,
+    );
+    push_str(
+        &mut lines,
+        "context.user",
+        &report.context.user,
+        allowlist,
+        F::CONTEXT_USER,
+    );
+    push_str(
+        &mut lines,
+        "context.hostname",
+        &report.context.hostname,
+        allowlist,
+        F::CONTEXT_HOSTNAME,
+    );
+    push_str(
+        &mut lines,
+        "context.shell",
+        &report.context.shell,
+        allowlist,
+        F::CONTEXT_SHELL,
+    );
+    push_str(
+        &mut lines,
+        "context.terminal",
+        &report.context.terminal,
+        allowlist,
+        F::CONTEXT_TERMINAL,
+    );
+
+    if is_allowed(allowlist, F::CONFLICTS) {
+        lines.push(format!("conflicts.count={}", report.conflicts.len()));
+        for c in &report.conflicts {
+            let vals: Vec<String> = c
+                .candidates
+                .iter()
+                .map(|x| format!("{}[{}]", x.value, x.level.as_str()))
+                .collect();
+            lines.push(format!("conflict.{}={}", c.field, vals.join("|")));
+        }
+    }
+    if is_allowed(allowlist, F::VISIBILITY_BOUNDARY) {
+        lines.push(format!("boundary={}", report.visibility_boundary.label));
+    }
+    if is_allowed(allowlist, F::SOBRIETY) {
+        lines.push(format!(
+            "sobriety.exec_time_us={}",
+            report.sobriety.exec_time_us
+        ));
+        lines.push(format!(
+            "sobriety.subprocess_count={}",
+            report.sobriety.subprocess_count
+        ));
+        lines.push(format!(
+            "sobriety.rss_kib={}",
+            report
+                .sobriety
+                .rss_kib
+                .map(|v| v.to_string())
+                .unwrap_or_else(|| "INCONNU".into())
+        ));
+        lines.push(format!(
+            "sobriety.binary_bytes={}",
+            report
+                .sobriety
+                .binary_bytes
+                .map(|v| v.to_string())
+                .unwrap_or_else(|| "INCONNU".into())
+        ));
+    }
+    if report.envelope.redaction.active {
+        lines.push(format!(
+            "redaction=allowlist-fail-closed count={}",
+            report.envelope.redaction.allowed_fields.len()
+        ));
+    }
+
+    // Bound to budget bytes.
+    let mut out = String::new();
+    let marker = "[TRONQUÉ: budget atteint]\n";
+    for line in &lines {
+        let needed = line.len() + 1; // +\n
+        if out.len() + needed > budget {
+            // try to fit marker
+            if budget > out.len() + marker.len() {
+                out.push_str(marker);
+            } else if out.is_empty() && budget > 0 {
+                // put as much of marker as fits
+                let take = budget.min(marker.len());
+                out.push_str(&marker[..take]);
+            }
+            return out;
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    // ensure we end within budget (we do). If budget is extremely small, still return what fits.
+    if out.len() > budget {
+        out.truncate(budget);
+    }
+    out
+}
+
+fn push_str(
+    lines: &mut Vec<String>,
+    key: &str,
+    f: &Field<String>,
+    allow: Option<&[String]>,
+    name: &str,
+) {
+    if !is_allowed(allow, name) {
+        return;
+    }
+    match &f.value {
+        Some(v) => lines.push(format!("{key}={v} [{}]", f.level.as_str())),
+        None => lines.push(format!("{key}=INCONNU [{}]", f.level.as_str())),
+    }
+}
+fn push_u32(
+    lines: &mut Vec<String>,
+    key: &str,
+    f: &Field<u32>,
+    allow: Option<&[String]>,
+    name: &str,
+) {
+    if !is_allowed(allow, name) {
+        return;
+    }
+    match f.value {
+        Some(v) => lines.push(format!("{key}={v} [{}]", f.level.as_str())),
+        None => lines.push(format!("{key}=INCONNU [{}]", f.level.as_str())),
+    }
+}
+fn push_u64(
+    lines: &mut Vec<String>,
+    key: &str,
+    f: &Field<u64>,
+    allow: Option<&[String]>,
+    name: &str,
+) {
+    if !is_allowed(allow, name) {
+        return;
+    }
+    match f.value {
+        Some(v) => lines.push(format!("{key}={v} [{}]", f.level.as_str())),
+        None => lines.push(format!("{key}=INCONNU [{}]", f.level.as_str())),
+    }
+}

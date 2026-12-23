@@ -1,0 +1,37 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+use crate::model::{Field, Level, Provenance};
+use crate::probe::{read_to_string, Context};
+use crate::report::UptimeInfo;
+
+pub fn collect(ctx: &Context) -> UptimeInfo {
+    let path = ctx.roots.proc.join("uptime");
+    match read_to_string(&path) {
+        Ok(s) => {
+            let first = s.split_whitespace().next().unwrap_or("");
+            match first.parse::<f64>() {
+                Ok(secs) if secs.is_finite() && secs >= 0.0 => UptimeInfo {
+                    seconds: Field::known(
+                        secs as u64,
+                        Level::Lu,
+                        Provenance::new(
+                            path.to_string_lossy(),
+                            "lecture /proc/uptime (premier champ, secondes)",
+                        ),
+                    ),
+                },
+                _ => UptimeInfo {
+                    seconds: Field::unknown(
+                        Provenance::new(path.to_string_lossy(), "lecture /proc/uptime")
+                            .with_limit("format inattendu"),
+                    ),
+                },
+            }
+        }
+        Err(e) => UptimeInfo {
+            seconds: Field::unknown(
+                Provenance::new(path.to_string_lossy(), "lecture /proc/uptime").with_limit(e),
+            ),
+        },
+    }
+}

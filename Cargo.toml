@@ -1,0 +1,15 @@
+[workspace]
+members = ["crates/megafetch-core", "crates/megafetch-cli"]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+rust-version = "1.85"
+
+[profile.release]
+strip = true
+lto = true
+codegen-units = 1
+panic = "abort"

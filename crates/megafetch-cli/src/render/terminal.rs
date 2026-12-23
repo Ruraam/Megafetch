@@ -1,0 +1,459 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+use megafetch_core::model::Field;
+use megafetch_core::redact::is_allowed;
+use megafetch_core::report::{field_names as F, Report};
+use std::env;
+
+pub fn render(report: &Report, allowlist: Option<&[String]>) -> String {
+    let mut out = String::new();
+    let color = use_color();
+    let (b, d, r) = if color {
+        ("\x1b[1m", "\x1b[2m", "\x1b[0m")
+    } else {
+        ("", "", "")
+    };
+
+    pushln(
+        &mut out,
+        &format!(
+            "{b}MegaFetch{r}  {}  (schéma {})",
+            report.envelope.megafetch_version, report.envelope.schema_version
+        ),
+    );
+    pushln(
+        &mut out,
+        &format!("{d}Mesuré · Empilé · Garanti · Agent-ready{r}"),
+    );
+    out.push('\n');
+
+    // Stratigraphie (linéarisé)
+    if is_allowed(allowlist, F::GRAPH) {
+        pushln(&mut out, &format!("{b}Stratigraphie{r} (chemin linéarisé)"));
+        let path = report.graph.linearized_path();
+        for (i, node) in path.iter().enumerate() {
+            let indent = "  ".repeat(i);
+            let connector = if i == 0 { "" } else { "-> " };
+            pushln(
+                &mut out,
+                &format!("{indent}{connector}[{}] {}", node.kind.as_str(), node.label),
+            );
+        }
+        // also show context nodes (ssh/ci) if present
+        for n in &report.graph.nodes {
+            if n.id.starts_with("ctx:") {
+                pushln(&mut out, &format!("  + [{}] {}", n.kind.as_str(), n.label));
+            }
+        }
+        out.push('\n');
+    }
+
+    // Fields
+    if is_allowed(allowlist, F::SYSTEM_OS_NAME) || is_allowed(allowlist, F::SYSTEM_OS_VERSION) {
+        show_str(
+            &mut out,
+            "Système",
+            &report.system.os_name,
+            allowlist,
+            F::SYSTEM_OS_NAME,
+        );
+        // show version on same logical line only if present; keep simple
+        if is_allowed(allowlist, F::SYSTEM_OS_VERSION) {
+            show_str(
+                &mut out,
+                "Version",
+                &report.system.os_version,
+                allowlist,
+                F::SYSTEM_OS_VERSION,
+            );
+        }
+        if is_allowed(allowlist, F::SYSTEM_OS_ID) {
+            show_str(
+                &mut out,
+                "ID",
+                &report.system.os_id,
+                allowlist,
+                F::SYSTEM_OS_ID,
+            );
+        }
+    }
+    if is_allowed(allowlist, F::KERNEL_NAME)
+        || is_allowed(allowlist, F::KERNEL_RELEASE)
+        || is_allowed(allowlist, F::KERNEL_ARCHITECTURE)
+    {
+        show_str(
+            &mut out,
+            "Noyau",
+            &report.kernel.name,
+            allowlist,
+            F::KERNEL_NAME,
+        );
+        show_str(
+            &mut out,
+            "Release",
+            &report.kernel.release,
+            allowlist,
+            F::KERNEL_RELEASE,
+        );
+        show_str(
+            &mut out,
+            "Arch",
+            &report.kernel.architecture,
+            allowlist,
+            F::KERNEL_ARCHITECTURE,
+        );
+    }
+    if is_allowed(allowlist, F::CPU_MODEL) {
+        show_str(&mut out, "CPU", &report.cpu.model, allowlist, F::CPU_MODEL);
+    }
+    if is_allowed(allowlist, F::CPU_CORES_VISIBLE) {
+        show_u32(
+            &mut out,
+            "Cœurs visibles",
+            &report.cpu.cores_visible,
+            allowlist,
+            F::CPU_CORES_VISIBLE,
+        );
+    }
+    if is_allowed(allowlist, F::CPU_AFFINITY) {
+        show_str(
+            &mut out,
+            "Affinité CPU",
+            &report.cpu.affinity,
+            allowlist,
+            F::CPU_AFFINITY,
+        );
+    }
+
+    if is_allowed(allowlist, F::MEMORY_TOTAL_KIB) {
+        show_mem(
+            &mut out,
+            "RAM totale",
+            &report.memory.total_kib,
+            allowlist,
+            F::MEMORY_TOTAL_KIB,
+        );
+    }
+    if is_allowed(allowlist, F::MEMORY_AVAILABLE_KIB) {
+        show_mem(
+            &mut out,
+            "RAM dispo",
+            &report.memory.available_kib,
+            allowlist,
+            F::MEMORY_AVAILABLE_KIB,
+        );
+    }
+    if is_allowed(allowlist, F::MEMORY_SCOPE_LIMIT_KIB) {
+        show_mem(
+            &mut out,
+            "Limite périmètre",
+            &report.memory.scope_limit_kib,
+            allowlist,
+            F::MEMORY_SCOPE_LIMIT_KIB,
+        );
+    }
+
+    if is_allowed(allowlist, F::DISK_TOTAL_BYTES) {
+        show_bytes(
+            &mut out,
+            "Disque total",
+            &report.disk.total_bytes,
+            allowlist,
+            F::DISK_TOTAL_BYTES,
+        );
+    }
+    if is_allowed(allowlist, F::DISK_FREE_BYTES) {
+        show_bytes(
+            &mut out,
+            "Disque libre",
+            &report.disk.free_bytes,
+            allowlist,
+            F::DISK_FREE_BYTES,
+        );
+    }
+
+    if is_allowed(allowlist, F::UPTIME_SECONDS) {
+        show_u64(
+            &mut out,
+            "Uptime (s)",
+            &report.uptime.seconds,
+            allowlist,
+            F::UPTIME_SECONDS,
+        );
+    }
+
+    if is_allowed(allowlist, F::CONTEXT_USER) {
+        show_str(
+            &mut out,
+            "Utilisateur",
+            &report.context.user,
+            allowlist,
+            F::CONTEXT_USER,
+        );
+    }
+    if is_allowed(allowlist, F::CONTEXT_HOSTNAME) {
+        show_str(
+            &mut out,
+            "Hostname",
+            &report.context.hostname,
+            allowlist,
+            F::CONTEXT_HOSTNAME,
+        );
+    }
+    if is_allowed(allowlist, F::CONTEXT_SHELL) {
+        show_str(
+            &mut out,
+            "Shell",
+            &report.context.shell,
+            allowlist,
+            F::CONTEXT_SHELL,
+        );
+    }
+    if is_allowed(allowlist, F::CONTEXT_TERMINAL) {
+        show_str(
+            &mut out,
+            "Terminal",
+            &report.context.terminal,
+            allowlist,
+            F::CONTEXT_TERMINAL,
+        );
+    }
+
+    // Conflicts
+    if is_allowed(allowlist, F::CONFLICTS) && !report.conflicts.is_empty() {
+        out.push('\n');
+        pushln(&mut out, &format!("{b}Conflits{r} (non arbitrés)"));
+        for c in &report.conflicts {
+            pushln(&mut out, &format!("  ! {} : {}", c.field, c.note));
+            for cand in &c.candidates {
+                pushln(
+                    &mut out,
+                    &format!(
+                        "    - [{}] {} (source: {}, méthode: {})",
+                        cand.level.as_str(),
+                        cand.value,
+                        cand.source,
+                        cand.method
+                    ),
+                );
+            }
+        }
+    }
+
+    // Visibility boundary
+    if is_allowed(allowlist, F::VISIBILITY_BOUNDARY) {
+        out.push('\n');
+        pushln(
+            &mut out,
+            &format!("{b}Frontière{r}: {}", report.visibility_boundary.label),
+        );
+        pushln(
+            &mut out,
+            &format!("  {d}{}{r}", report.visibility_boundary.reason),
+        );
+    }
+
+    // Sobriety
+    if is_allowed(allowlist, F::SOBRIETY) {
+        out.push('\n');
+        pushln(&mut out, &format!("{b}Autosobriété{r}"));
+        pushln(
+            &mut out,
+            &format!("  temps: {} us", report.sobriety.exec_time_us),
+        );
+        pushln(
+            &mut out,
+            &format!("  sous-processus: {}", report.sobriety.subprocess_count),
+        );
+        match report.sobriety.rss_kib {
+            Some(v) => pushln(&mut out, &format!("  rss: {} KiB", v)),
+            None => pushln(&mut out, "  rss: INCONNU"),
+        }
+        match report.sobriety.binary_bytes {
+            Some(v) => pushln(&mut out, &format!("  binaire: {} octets", v)),
+            None => pushln(&mut out, "  binaire: INCONNU"),
+        }
+    }
+
+    // Redaction notice
+    if report.envelope.redaction.active {
+        out.push('\n');
+        pushln(
+            &mut out,
+            &format!(
+                "{d}redaction: active (allowlist fail-closed, {} champs autorisés){r}",
+                report.envelope.redaction.allowed_fields.len()
+            ),
+        );
+    }
+
+    out
+}
+
+fn use_color() -> bool {
+    // Respect NO_COLOR (any presence) and TERM=dumb. No animation.
+    if env::var_os("NO_COLOR").is_some() {
+        return false;
+    }
+    match env::var("TERM") {
+        Ok(v) if v == "dumb" => return false,
+        _ => {}
+    }
+    // also avoid color when not a tty? can't detect without unsafe; default to no color for sobriety/simplicity.
+    false
+}
+
+fn pushln(out: &mut String, s: &str) {
+    out.push_str(s);
+    out.push('\n');
+}
+
+fn show_str(
+    out: &mut String,
+    label: &str,
+    f: &Field<String>,
+    allow: Option<&[String]>,
+    name: &str,
+) {
+    if !is_allowed(allow, name) {
+        return;
+    }
+    match &f.value {
+        Some(v) => pushln(
+            out,
+            &format!(
+                "{:<16} {}  [{}]",
+                format!("{}:", label),
+                v,
+                f.level.as_str()
+            ),
+        ),
+        None => pushln(
+            out,
+            &format!(
+                "{:<16} INCONNU  [{}]  {}",
+                format!("{}:", label),
+                f.level.as_str(),
+                limit_hint(f)
+            ),
+        ),
+    }
+}
+fn show_u32(out: &mut String, label: &str, f: &Field<u32>, allow: Option<&[String]>, name: &str) {
+    if !is_allowed(allow, name) {
+        return;
+    }
+    match f.value {
+        Some(v) => pushln(
+            out,
+            &format!(
+                "{:<16} {}  [{}]",
+                format!("{}:", label),
+                v,
+                f.level.as_str()
+            ),
+        ),
+        None => pushln(
+            out,
+            &format!(
+                "{:<16} INCONNU  [{}]  {}",
+                format!("{}:", label),
+                f.level.as_str(),
+                limit_hint_u32(f)
+            ),
+        ),
+    }
+}
+fn show_u64(out: &mut String, label: &str, f: &Field<u64>, allow: Option<&[String]>, name: &str) {
+    if !is_allowed(allow, name) {
+        return;
+    }
+    match f.value {
+        Some(v) => pushln(
+            out,
+            &format!(
+                "{:<16} {}  [{}]",
+                format!("{}:", label),
+                v,
+                f.level.as_str()
+            ),
+        ),
+        None => pushln(
+            out,
+            &format!(
+                "{:<16} INCONNU  [{}]  {}",
+                format!("{}:", label),
+                f.level.as_str(),
+                limit_hint_u64(f)
+            ),
+        ),
+    }
+}
+fn show_mem(out: &mut String, label: &str, f: &Field<u64>, allow: Option<&[String]>, name: &str) {
+    if !is_allowed(allow, name) {
+        return;
+    }
+    match f.value {
+        Some(kib) => {
+            let mib = kib as f64 / 1024.0;
+            pushln(
+                out,
+                &format!(
+                    "{:<16} {:.1} MiB ({} KiB)  [{}]",
+                    format!("{}:", label),
+                    mib,
+                    kib,
+                    f.level.as_str()
+                ),
+            );
+        }
+        None => pushln(
+            out,
+            &format!(
+                "{:<16} INCONNU  [{}]  {}",
+                format!("{}:", label),
+                f.level.as_str(),
+                limit_hint_u64(f)
+            ),
+        ),
+    }
+}
+fn show_bytes(out: &mut String, label: &str, f: &Field<u64>, allow: Option<&[String]>, name: &str) {
+    if !is_allowed(allow, name) {
+        return;
+    }
+    match f.value {
+        Some(b) => {
+            let gib = b as f64 / (1024.0 * 1024.0 * 1024.0);
+            pushln(
+                out,
+                &format!(
+                    "{:<16} {:.2} GiB ({} B)  [{}]",
+                    format!("{}:", label),
+                    gib,
+                    b,
+                    f.level.as_str()
+                ),
+            );
+        }
+        None => pushln(
+            out,
+            &format!(
+                "{:<16} INCONNU  [{}]  {}",
+                format!("{}:", label),
+                f.level.as_str(),
+                limit_hint_u64(f)
+            ),
+        ),
+    }
+}
+
+fn limit_hint(f: &Field<String>) -> String {
+    f.provenance.limits.first().cloned().unwrap_or_default()
+}
+fn limit_hint_u32(f: &Field<u32>) -> String {
+    f.provenance.limits.first().cloned().unwrap_or_default()
+}
+fn limit_hint_u64(f: &Field<u64>) -> String {
+    f.provenance.limits.first().cloned().unwrap_or_default()
+}
