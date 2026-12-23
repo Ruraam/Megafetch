@@ -58,10 +58,10 @@ pub fn render(report: &Report, allowlist: Option<&[String]>, budget: usize) -> S
     );
     push_u32(
         &mut lines,
-        "cpu.cores_visible",
-        &report.cpu.cores_visible,
+        "cpu.affinity_allowed_count",
+        &report.cpu.affinity_allowed_count,
         allowlist,
-        F::CPU_CORES_VISIBLE,
+        F::CPU_AFFINITY_ALLOWED_COUNT,
     );
     push_u64(
         &mut lines,
@@ -150,8 +150,16 @@ pub fn render(report: &Report, allowlist: Option<&[String]>, budget: usize) -> S
     }
     if is_allowed(allowlist, F::SOBRIETY) {
         lines.push(format!(
-            "sobriety.exec_time_us={}",
-            report.sobriety.exec_time_us
+            "sobriety.collect_time_us={}",
+            report.sobriety.collect_time_us
+        ));
+        lines.push(format!(
+            "sobriety.render_time_us={}",
+            report
+                .sobriety
+                .render_time_us
+                .map(|v| v.to_string())
+                .unwrap_or_else(|| "INCONNU".into())
         ));
         lines.push(format!(
             "sobriety.subprocess_count={}",
@@ -162,6 +170,14 @@ pub fn render(report: &Report, allowlist: Option<&[String]>, budget: usize) -> S
             report
                 .sobriety
                 .rss_kib
+                .map(|v| v.to_string())
+                .unwrap_or_else(|| "INCONNU".into())
+        ));
+        lines.push(format!(
+            "sobriety.rss_hwm_kib={}",
+            report
+                .sobriety
+                .rss_hwm_kib
                 .map(|v| v.to_string())
                 .unwrap_or_else(|| "INCONNU".into())
         ));

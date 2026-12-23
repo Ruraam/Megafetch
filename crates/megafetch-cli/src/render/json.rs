@@ -323,7 +323,7 @@ fn emit_kernel(o: &mut Json, s: &megafetch_core::report::KernelInfo, allow: Opti
     o.comma();
 }
 fn emit_cpu(o: &mut Json, s: &megafetch_core::report::CpuInfo, allow: Option<&[String]>) {
-    let any = [F::CPU_MODEL, F::CPU_CORES_VISIBLE, F::CPU_AFFINITY]
+    let any = [F::CPU_MODEL, F::CPU_AFFINITY_ALLOWED_COUNT, F::CPU_AFFINITY]
         .iter()
         .any(|k| is_allowed(allow, k));
     if !any {
@@ -336,9 +336,9 @@ fn emit_cpu(o: &mut Json, s: &megafetch_core::report::CpuInfo, allow: Option<&[S
         emit_string_field(o, &s.model);
         o.comma();
     }
-    if is_allowed(allow, F::CPU_CORES_VISIBLE) {
-        o.key("cores_visible");
-        emit_u32_field(o, &s.cores_visible);
+    if is_allowed(allow, F::CPU_AFFINITY_ALLOWED_COUNT) {
+        o.key("affinity_allowed_count");
+        emit_u32_field(o, &s.affinity_allowed_count);
         o.comma();
     }
     if is_allowed(allow, F::CPU_AFFINITY) {
@@ -582,14 +582,26 @@ fn emit_boundary(o: &mut Json, b: &VisibilityBoundary) {
 
 fn emit_sobriety(o: &mut Json, s: &Sobriety) {
     o.obj_open();
-    o.key("exec_time_us");
-    o.u64(s.exec_time_us);
+    o.key("collect_time_us");
+    o.u64(s.collect_time_us);
+    o.comma();
+    o.key("render_time_us");
+    match s.render_time_us {
+        Some(v) => o.u64(v),
+        None => o.null(),
+    }
     o.comma();
     o.key("subprocess_count");
     o.u64(s.subprocess_count as u64);
     o.comma();
     o.key("rss_kib");
     match s.rss_kib {
+        Some(v) => o.u64(v),
+        None => o.null(),
+    }
+    o.comma();
+    o.key("rss_hwm_kib");
+    match s.rss_hwm_kib {
         Some(v) => o.u64(v),
         None => o.null(),
     }

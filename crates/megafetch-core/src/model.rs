@@ -159,9 +159,11 @@ impl RedactionState {
 /// Mesure d'autosobriété, affichée dans chaque rendu.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Sobriety {
-    pub exec_time_us: u64,
+    pub collect_time_us: u64,
+    pub render_time_us: Option<u64>,
     pub subprocess_count: u32,
     pub rss_kib: Option<u64>,
+    pub rss_hwm_kib: Option<u64>,
     pub binary_bytes: Option<u64>,
     pub notes: Vec<String>,
 }

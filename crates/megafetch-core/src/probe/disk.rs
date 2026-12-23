@@ -40,28 +40,41 @@ pub fn collect(ctx: &Context) -> DiskInfo {
                 Provenance::new(&source, "appel système statvfs"),
             ),
         },
-        None => DiskInfo {
-            scope_path: Field::known(
-                path_str,
-                Level::Lu,
-                Provenance::new("proc/self/cwd", "répertoire courant du processus"),
-            ),
-            total_bytes: Field::unknown(
-                Provenance::new(&source, "appel statvfs")
-                    .with_limit("statvfs indisponible ou chemin invalide"),
-            ),
-            free_bytes: Field::unknown(
-                Provenance::new(&source, "appel statvfs")
-                    .with_limit("statvfs indisponible ou chemin invalide"),
-            ),
-            source: Field::unknown(
-                Provenance::new(&source, "appel statvfs")
-                    .with_limit("statvfs indisponible ou chemin invalide"),
-            ),
-        },
+        None => {
+            let reason = if cfg!(all(
+                target_os = "linux",
+                target_pointer_width = "64",
+                any(target_arch = "aarch64", target_arch = "x86_64")
+            )) {
+                "statvfs a échoué ou chemin invalide".to_string()
+            } else {
+                "FFI statvfs désactivé: ABI non prouvée (gardes: linux 64-bit aarch64/x86_64 uniquement; bionic/Termux non prouvé)".to_string()
+            };
+            DiskInfo {
+                scope_path: Field::known(
+                    path_str,
+                    Level::Lu,
+                    Provenance::new("proc/self/cwd", "répertoire courant du processus"),
+                ),
+                total_bytes: Field::unknown(
+                    Provenance::new(&source, "appel statvfs").with_limit(reason.clone()),
+                ),
+                free_bytes: Field::unknown(
+                    Provenance::new(&source, "appel statvfs").with_limit(reason.clone()),
+                ),
+                source: Field::unknown(
+                    Provenance::new(&source, "appel statvfs").with_limit(reason),
+                ),
+            }
+        }
     }
 }
 
+#[cfg(all(
+    target_os = "linux",
+    target_pointer_width = "64",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
 #[repr(C)]
 struct Statvfs {
     f_bsize: libc_ulong,
@@ -78,35 +91,65 @@ struct Statvfs {
     __f_spare: [i32; 6],
 }
 
-// Use target-appropriate C types without external libc crate.
-// On Linux glibc/musl, unsigned long is usize-sized on both aarch64/x86_64.
+#[cfg(all(
+    target_os = "linux",
+    target_pointer_width = "64",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
 #[allow(non_camel_case_types)]
 type libc_ulong = ::std::os::raw::c_ulong;
+#[cfg(all(
+    target_os = "linux",
+    target_pointer_width = "64",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
 #[allow(non_camel_case_types)]
 type libc_u64 = u64;
 
+#[cfg(all(
+    target_os = "linux",
+    target_pointer_width = "64",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
 extern "C" {
     fn statvfs(path: *const ::std::os::raw::c_char, buf: *mut Statvfs) -> ::std::os::raw::c_int;
 }
 
 fn statvfs_bytes(path: &std::path::Path) -> Option<(u64, u64)> {
-    let c = CString::new(path.as_os_str().as_bytes()).ok()?;
-    let mut buf: Statvfs = unsafe { std::mem::zeroed() };
-    // JUSTIFICATION UNSAFE (préalable, écrite) :
-    // - But : obtenir la taille/espace libre du FS du périmètre courant sans sous-processus.
-    // - Alternative sans unsafe : aucune API std stable; /proc ne fournit pas ces tailles.
-    // - Périmètre : 1 appel FFI statvfs(3), pointeurs valides (CString NUL-terminé, buffer local).
-    // - Risque : faible, ABI libc standard Linux. Mesure : couvert par tests sur système réel.
-    let rc = unsafe { statvfs(c.as_ptr(), &mut buf as *mut Statvfs) };
-    if rc != 0 {
+    #[cfg(not(all(
+        target_os = "linux",
+        target_pointer_width = "64",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    )))]
+    {
+        let _ = path;
         return None;
     }
-    let frsize = if buf.f_frsize == 0 {
-        buf.f_bsize as u64
-    } else {
-        buf.f_frsize as u64
-    };
-    let total = (buf.f_blocks as u64).saturating_mul(frsize);
-    let free = (buf.f_bavail as u64).saturating_mul(frsize);
-    Some((total, free))
+    #[cfg(all(
+        target_os = "linux",
+        target_pointer_width = "64",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ))]
+    {
+        // JUSTIFICATION UNSAFE (écrite) — maintien validé sous gardes ABI strictes (Rom, lot 1-ter).
+        // But : taille/espace libre du FS du périmètre courant sans sous-processus.
+        // Alternative sûre : aucune API std stable; /proc ne fournit pas ces tailles.
+        // Périmètre : 1 appel FFI statvfs(3), pointeurs valides (CString NUL-terminé, buffer local).
+        // ABI : struct statvfs Linux 64-bit aarch64/x86_64 (c_ulong 8 octets) ; bionic/Termux non prouvé => désactivé.
+        const _: () = assert!(std::mem::size_of::<Statvfs>() == 112);
+        let c = CString::new(path.as_os_str().as_bytes()).ok()?;
+        let mut buf: Statvfs = unsafe { std::mem::zeroed() };
+        let rc = unsafe { statvfs(c.as_ptr(), &mut buf as *mut Statvfs) };
+        if rc != 0 {
+            return None;
+        }
+        let frsize = if buf.f_frsize == 0 {
+            buf.f_bsize as u64
+        } else {
+            buf.f_frsize as u64
+        };
+        let total = (buf.f_blocks as u64).saturating_mul(frsize);
+        let free = (buf.f_bavail as u64).saturating_mul(frsize);
+        Some((total, free))
+    }
 }

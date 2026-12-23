@@ -126,13 +126,13 @@ fn collect_user(ctx: &Context) -> Field<String> {
         None => {
             if let Some(uid) = uid {
                 Field::known(
-                    uid.clone(),
+                    format!("euid:{uid}"),
                     Level::Lu,
                     Provenance::new(
                         ctx.roots.proc.join("self/status").to_string_lossy(),
                         "lecture Uid euid depuis /proc/self/status",
                     )
-                    .with_limit("seul l'UID numérique est connu; nom d'utilisateur non résolu"),
+                    .with_limit("seul l'UID effectif (euid) numérique est connu; nom d'utilisateur non résolu"),
                 )
             } else {
                 Field::unknown(

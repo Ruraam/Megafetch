@@ -42,17 +42,22 @@ pub fn collect(ctx: &Context) -> Report {
     };
 
     let elapsed = start.elapsed();
-    let rss_kib = read_self_rss_kib(ctx);
+    let (rss_kib, rss_hwm_kib) = read_self_rss(ctx);
     let binary_bytes = binary_size();
 
     let sobriety = Sobriety {
-        exec_time_us: elapsed.as_micros() as u64,
+        collect_time_us: elapsed.as_micros() as u64,
+        render_time_us: None, // renseigné par le CLI autour du rendu
         subprocess_count: 0,
         rss_kib,
+        rss_hwm_kib,
         binary_bytes,
         notes: vec![
-            "temps mesuré autour de collect() (horloge monotone)".into(),
-            "subprocess_count=0 prouvé par absence de std::process::Command dans le chemin de collecte".into(),
+            "collect_time_us: horloge monotone autour de collect() uniquement (hors rendu)".into(),
+            "render_time_us: horloge monotone autour du rendu (renseigné par le CLI), None si non mesuré".into(),
+            "rss_kib: VmRSS instantané lu depuis /proc/self/status au moment de la collecte (pas un pic)".into(),
+            "rss_hwm_kib: VmHWM (pic RSS) lu depuis /proc/self/status si disponible".into(),
+            "subprocess_count=0 prouvé par absence de std::process::Command dans le chemin de collecte; vérification runtime strace non disponible dans cet environnement".into(),
         ],
     };
 
@@ -116,17 +121,27 @@ fn probe_inventory() -> Vec<ProbeInfo> {
     ]
 }
 
-fn read_self_rss_kib(ctx: &Context) -> Option<u64> {
-    let status = probe::read_to_string(&ctx.roots.proc.join("self/status")).ok()?;
+fn read_self_rss(ctx: &Context) -> (Option<u64>, Option<u64>) {
+    let status = match probe::read_to_string(&ctx.roots.proc.join("self/status")) {
+        Ok(s) => s,
+        Err(_) => return (None, None),
+    };
+    let mut rss = None;
+    let mut hwm = None;
     for line in status.lines() {
         if let Some(rest) = line.strip_prefix("VmRSS:") {
             let parts: Vec<&str> = rest.split_whitespace().collect();
             if let Some(v) = parts.first() {
-                return v.parse::<u64>().ok();
+                rss = v.parse::<u64>().ok();
+            }
+        } else if let Some(rest) = line.strip_prefix("VmHWM:") {
+            let parts: Vec<&str> = rest.split_whitespace().collect();
+            if let Some(v) = parts.first() {
+                hwm = v.parse::<u64>().ok();
             }
         }
     }
-    None
+    (rss, hwm)
 }
 
 fn binary_size() -> Option<u64> {

@@ -304,17 +304,46 @@ fn cpu_perimeter_difference_not_conflict_fixture() {
         report
             .conflicts
             .iter()
-            .all(|c| c.field != "cpu.cores_visible"),
+            .all(|c| c.field != "cpu.affinity_allowed_count"),
         "affinité/cpuinfo est une différence de périmètre, pas un conflit: {:?}",
         report.conflicts
     );
-    assert_eq!(report.cpu.cores_visible.value, Some(1));
-    assert_eq!(report.cpu.cores_visible.level, Level::Lu);
+    assert_eq!(report.cpu.affinity_allowed_count.value, Some(1));
+    assert_eq!(report.cpu.affinity_allowed_count.level, Level::Lu);
     assert!(report
         .cpu
-        .cores_visible
+        .affinity_allowed_count
         .provenance
         .limits
         .iter()
         .any(|l| l.contains("périmètre")));
+}
+
+#[test]
+fn non_utf8_env_does_not_panic() {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+    // Reproduit le cas Muse: variable d'env non-UTF8 (\xff\xfe) ne doit pas faire paniquer.
+    let k = OsString::from("BAD");
+    let v = OsString::from_vec(vec![0xff, 0xfe, b'A']);
+    let env = Env::from_os_pairs(vec![(k, v)]);
+    let val = env.get("BAD").expect("key present");
+    assert!(val.contains('A'));
+    assert!(
+        val.contains('\u{FFFD}'),
+        "perte UTF-8 doit être explicite (U+FFFD): {val:?}"
+    );
+}
+
+#[test]
+fn bounded_read_truncates_large_file() {
+    let root = tmpdir("bounded");
+    let roots = Roots::from_root(&root);
+    let p = roots.proc.join("cpuinfo");
+    // larger than 256 KiB cap
+    let big = "processor\t: 0\nmodel name\t: X\n".repeat(20000);
+    write(&p, &big);
+    let s = megafetch_core::probe::read_to_string(&p).expect("read");
+    assert!(s.len() <= 256 * 1024 + 64, "should be capped");
+    assert!(s.contains("TRONQUÉ"), "truncation must be signaled");
 }

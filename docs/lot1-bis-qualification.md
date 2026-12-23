@@ -63,3 +63,16 @@ Aucune validation non exécutée n'est revendiquée.
 - `cargo test --workspace` : OK (25 tests: 5 unit core + 13 integration core + 7 integration cli)
 - `cargo test --workspace --release` : OK
 - `cargo build --release` : OK
+
+## Lot 1-ter (correctif ciblé, audit Muse)
+
+Arbitrage Rom: maintien unsafe validé sous gardes ABI strictes.
+
+- **Non-UTF8 env**: `std::env::vars_os()` + conversion lossy explicite (U+FFFD), test permanent (`non_utf8_env_does_not_panic`).
+- **Gardes ABI**: `statvfs` et `uname` activés uniquement sur `target_os=linux`, `target_pointer_width=64`, `aarch64|x86_64`; sinon repli `None` => champ `INCONNU` motivé. Assertions taille struct compile-time (`UtsName=390`, `Statvfs=112`). Android/bionic non prouvé => non activé (target_os android != linux).
+- **Lectures bornées**: plafond 256 KiB par lecture (`MAX_READ_BYTES`), marqueur de troncature ajouté au contenu lu ; test `bounded_read_truncates_large_file`.
+- **Autosobriété**: `collect_time_us` (nom exact, collecte uniquement), `render_time_us` (rendu, mesuré en 2 passes CLI), `rss_kib` (VmRSS instantané), `rss_hwm_kib` (VmHWM pic). Limites documentées dans les notes.
+- **Renommage**: `cpu.cores_visible` -> `cpu.affinity_allowed_count` (schéma 1 non publié). `--redact` avertit sur nom de champ inconnu (stderr). Utilisateur fallback étiqueté `euid:<n>`.
+- **Parent/historique**: le commit lot 1 est `0376c70` (hash réel git) ; un rapport intermédiaire avait cité `1efc79a` par erreur de transcription — corrigé ici.
+
+Mesures et hash finaux: voir rapport de livraison lot 1-ter.

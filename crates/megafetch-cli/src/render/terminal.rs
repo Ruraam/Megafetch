@@ -106,13 +106,13 @@ pub fn render(report: &Report, allowlist: Option<&[String]>) -> String {
     if is_allowed(allowlist, F::CPU_MODEL) {
         show_str(&mut out, "CPU", &report.cpu.model, allowlist, F::CPU_MODEL);
     }
-    if is_allowed(allowlist, F::CPU_CORES_VISIBLE) {
+    if is_allowed(allowlist, F::CPU_AFFINITY_ALLOWED_COUNT) {
         show_u32(
             &mut out,
-            "Cœurs visibles",
-            &report.cpu.cores_visible,
+            "Cœurs autorisés (affinité)",
+            &report.cpu.affinity_allowed_count,
             allowlist,
-            F::CPU_CORES_VISIBLE,
+            F::CPU_AFFINITY_ALLOWED_COUNT,
         );
     }
     if is_allowed(allowlist, F::CPU_AFFINITY) {
@@ -259,15 +259,23 @@ pub fn render(report: &Report, allowlist: Option<&[String]>) -> String {
         pushln(&mut out, &format!("{b}Autosobriété{r}"));
         pushln(
             &mut out,
-            &format!("  temps: {} us", report.sobriety.exec_time_us),
+            &format!("  collecte: {} us", report.sobriety.collect_time_us),
         );
+        match report.sobriety.render_time_us {
+            Some(v) => pushln(&mut out, &format!("  rendu: {} us", v)),
+            None => pushln(&mut out, "  rendu: INCONNU (non mesuré)"),
+        }
         pushln(
             &mut out,
             &format!("  sous-processus: {}", report.sobriety.subprocess_count),
         );
         match report.sobriety.rss_kib {
-            Some(v) => pushln(&mut out, &format!("  rss: {} KiB", v)),
-            None => pushln(&mut out, "  rss: INCONNU"),
+            Some(v) => pushln(&mut out, &format!("  rss (VmRSS): {} KiB", v)),
+            None => pushln(&mut out, "  rss (VmRSS): INCONNU"),
+        }
+        match report.sobriety.rss_hwm_kib {
+            Some(v) => pushln(&mut out, &format!("  pic rss (VmHWM): {} KiB", v)),
+            None => pushln(&mut out, "  pic rss (VmHWM): INCONNU"),
         }
         match report.sobriety.binary_bytes {
             Some(v) => pushln(&mut out, &format!("  binaire: {} octets", v)),

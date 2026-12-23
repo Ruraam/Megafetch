@@ -32,10 +32,29 @@ fn main() -> ExitCode {
     let mut report = collect::collect(&ctx);
 
     if let Some(ref list) = args.redact {
+        let known = megafetch_core::report::field_names::all();
+        for name in list {
+            if !known.iter().any(|k| k == name) {
+                eprintln!("megafetch: avertissement: champ --redact inconnu ignoré par l'allowlist: {name}");
+            }
+        }
         report.envelope.redaction = RedactionState::allowlist(list.clone());
     }
 
     let allowlist = args.redact.as_deref();
+    let render_start = std::time::Instant::now();
+    let _output = match args.mode {
+        megafetch_cli::args::Mode::Terminal => {
+            megafetch_cli::render::terminal::render(&report, allowlist)
+        }
+        megafetch_cli::args::Mode::Json => megafetch_cli::render::json::render(&report, allowlist),
+        megafetch_cli::args::Mode::Ai { budget } => {
+            megafetch_cli::render::ai::render(&report, allowlist, budget)
+        }
+    };
+    let render_us = render_start.elapsed().as_micros() as u64;
+    // Deuxième passe pour inclure render_time_us dans la sortie (coût négligeable, mesure honnête du rendu).
+    report.sobriety.render_time_us = Some(render_us);
     let output = match args.mode {
         megafetch_cli::args::Mode::Terminal => {
             megafetch_cli::render::terminal::render(&report, allowlist)

@@ -57,7 +57,7 @@ pub fn collect(ctx: &Context) -> CpuResult {
         .and_then(|s| parse_status_field(s, "Cpus_allowed_list"));
     let affinity_count = affinity_list.as_ref().and_then(|s| count_cpuset(s));
 
-    let (cores_visible, mut conflicts) = resolve_cores(
+    let (affinity_allowed_count, mut conflicts) = resolve_cores(
         cpuinfo_count,
         &cpuinfo_path.to_string_lossy(),
         affinity_count,
@@ -97,7 +97,7 @@ pub fn collect(ctx: &Context) -> CpuResult {
     CpuResult {
         info: CpuInfo {
             model,
-            cores_visible,
+            affinity_allowed_count,
             affinity,
         },
         conflicts,

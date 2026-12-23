@@ -57,9 +57,14 @@ pub struct Env {
 
 impl Env {
     pub fn from_system() -> Self {
+        // vars_os() évite le panic de std::env::vars() sur variables non-UTF-8.
+        // Conversion lossy explicite: les octets invalides sont remplacés par U+FFFD.
         let mut vars = BTreeMap::new();
-        for (k, v) in std::env::vars() {
-            vars.insert(k, v);
+        for (k, v) in std::env::vars_os() {
+            vars.insert(
+                k.to_string_lossy().into_owned(),
+                v.to_string_lossy().into_owned(),
+            );
         }
         Self { vars }
     }
@@ -67,6 +72,17 @@ impl Env {
         let mut vars = BTreeMap::new();
         for (k, v) in pairs {
             vars.insert(k.to_string(), v.to_string());
+        }
+        Self { vars }
+    }
+    /// Construction depuis OsString (perte UTF-8 documentée: remplacement U+FFFD).
+    pub fn from_os_pairs(pairs: Vec<(std::ffi::OsString, std::ffi::OsString)>) -> Self {
+        let mut vars = BTreeMap::new();
+        for (k, v) in pairs {
+            vars.insert(
+                k.to_string_lossy().into_owned(),
+                v.to_string_lossy().into_owned(),
+            );
         }
         Self { vars }
     }
@@ -102,8 +118,26 @@ impl Context {
     }
 }
 
+/// Plafond explicite par lecture (robustesse, point lot 1-ter).
+pub const MAX_READ_BYTES: usize = 256 * 1024;
+
 pub fn read_to_string(path: &Path) -> Result<String, String> {
-    fs::read_to_string(path).map_err(|e| format!("{}: {}", path.display(), e))
+    use std::io::Read;
+    let f = fs::File::open(path).map_err(|e| format!("{}: {}", path.display(), e))?;
+    let mut buf = Vec::new();
+    // +1 pour détecter la troncature.
+    f.take((MAX_READ_BYTES as u64) + 1)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("{}: {}", path.display(), e))?;
+    let truncated = buf.len() > MAX_READ_BYTES;
+    if truncated {
+        buf.truncate(MAX_READ_BYTES);
+    }
+    let mut s = String::from_utf8_lossy(&buf).into_owned();
+    if truncated {
+        s.push_str("\n[TRONQUÉ: lecture plafonnée à 256 KiB]");
+    }
+    Ok(s)
 }
 
 pub fn read_to_string_trim(path: &Path) -> Result<String, String> {

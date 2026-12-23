@@ -256,6 +256,11 @@ struct UnameData {
     machine: Option<String>,
 }
 
+#[cfg(all(
+    target_os = "linux",
+    target_pointer_width = "64",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
 #[repr(C)]
 struct UtsName {
     // Linux: 6 champs x 65 octets (UTSNAME_LENGTH=65 sur Linux).
@@ -268,6 +273,11 @@ struct UtsName {
     domainname: [u8; 65],
 }
 
+#[cfg(all(
+    target_os = "linux",
+    target_pointer_width = "64",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
 extern "C" {
     fn uname(buf: *mut UtsName) -> std::os::raw::c_int;
 }
@@ -283,23 +293,42 @@ fn cstr_from_buf(buf: &[u8]) -> Option<String> {
 }
 
 fn uname_syscall() -> Option<UnameData> {
-    // JUSTIFICATION UNSAFE (écrite, lot 1-bis point 1/7) — maintien soumis à validation explicite de Rom.
-    // But: repli quand /proc/sys/kernel/* est illisible (cas observé en PRoot), sans sous-processus.
-    // Alternative sûre: aucune API std; /proc tenté en premier. gethostname/uname = FFI libc.
-    // Périmètre: 1 appel uname(2), buffer local valide, aucune écriture hors buffer.
-    // ABI: struct utsname Linux 6x65 octets sur Linux glibc/musl aarch64/x86_64; non revendiqué hors Linux ciblé.
-    let mut buf: UtsName = unsafe { std::mem::zeroed() };
-    let rc = unsafe { uname(&mut buf as *mut UtsName) };
-    if rc != 0 {
+    // Garde ABI stricte (arbitrage Rom: maintien validé sous gardes).
+    // Activé uniquement sur Linux 64-bit aarch64/x86_64. Bionic/Termux non prouvé => repli INCONNU.
+    #[cfg(not(all(
+        target_os = "linux",
+        target_pointer_width = "64",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    )))]
+    {
         return None;
     }
-    Some(UnameData {
-        sysname: cstr_from_buf(&buf.sysname),
-        nodename: cstr_from_buf(&buf.nodename),
-        release: cstr_from_buf(&buf.release),
-        version: cstr_from_buf(&buf.version),
-        machine: cstr_from_buf(&buf.machine),
-    })
+    #[cfg(all(
+        target_os = "linux",
+        target_pointer_width = "64",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ))]
+    {
+        // JUSTIFICATION UNSAFE (écrite, lot 1-bis point 1/7) — maintien validé sous gardes ABI strictes (Rom).
+        // But: repli quand /proc/sys/kernel/* est illisible (cas observé en PRoot), sans sous-processus.
+        // Alternative sûre: aucune API std; /proc tenté en premier.
+        // Périmètre: 1 appel uname(2), buffer local valide, aucune écriture hors buffer.
+        // ABI: struct utsname Linux 6x65 octets sur Linux glibc/musl aarch64/x86_64.
+        //     Bionic/Termux non prouvé = cette branche non activée par analogie (android != linux).
+        const _: () = assert!(std::mem::size_of::<UtsName>() == 390);
+        let mut buf: UtsName = unsafe { std::mem::zeroed() };
+        let rc = unsafe { uname(&mut buf as *mut UtsName) };
+        if rc != 0 {
+            return None;
+        }
+        Some(UnameData {
+            sysname: cstr_from_buf(&buf.sysname),
+            nodename: cstr_from_buf(&buf.nodename),
+            release: cstr_from_buf(&buf.release),
+            version: cstr_from_buf(&buf.version),
+            machine: cstr_from_buf(&buf.machine),
+        })
+    }
 }
 
 pub fn uname_hostname_fallback() -> Option<String> {

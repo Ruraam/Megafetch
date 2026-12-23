@@ -22,13 +22,22 @@ Ce n'est pas un fetch de plus :
 
 ## État
 
-**Porte 0 gelée le 2026-12-23.** Le concept, l'architecture et le séquencement en
-quatre lots sont figés dans [docs/porte-0.md](docs/porte-0.md). Aucun code n'est
-encore publié ; le lot 1 (cœur stratigraphique) démarrera sur décision explicite.
+**Porte 0 gelée le 2026-12-23.** Concept, architecture et séquencement figés dans
+[docs/porte-0.md](docs/porte-0.md).
 
-Décisions gelées : Rust stable, zéro dépendance externe, root jamais requis,
-aucun réseau ni télémétrie, Linux ARM64 et x86-64 + Android/Termux d'abord,
-cibles mesurées de 5 ms et 1 Mio RSS.
+**Lot 1 (cœur stratigraphique) en cours d'audit** sur la branche `feat/lot1-core`
+(pas de fusion sur `main`, pas de release). Le code lot 1 implémente : sondes
+`/proc`/`/sys`/env/`statvfs` (0 sous-processus en collecte standard), modèle à
+provenance (`MESURÉ/LU/DÉCLARÉ/INCONNU`), graphe stratigraphique, conflits explicites,
+frontière de visibilité, autosobriété, rendus terminal/JSON/`--ai --budget`, `--redact`
+allowlist fail-closed.
+
+Schéma JSON : [docs/schema-v1.md](docs/schema-v1.md). Qualification/limites :
+[docs/lot1-bis-qualification.md](docs/lot1-bis-qualification.md).
+
+Décisions gelées : Rust stable, zéro dépendance Cargo externe, root jamais requis,
+aucun réseau ni télémétrie, Linux ARM64 et x86-64 + Android/Termux d'abord.
+Cibles 5 ms / 1 Mio RSS / 0 sous-processus = cibles mesurées, non promises.
 
 ## Licence
 

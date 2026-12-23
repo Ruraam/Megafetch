@@ -38,7 +38,7 @@ pub struct KernelInfo {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CpuInfo {
     pub model: Field<String>,
-    pub cores_visible: Field<u32>,
+    pub affinity_allowed_count: Field<u32>,
     pub affinity: Field<String>, // cpus allowed list
 }
 
@@ -81,7 +81,7 @@ pub mod field_names {
     pub const KERNEL_VERSION: &str = "kernel.version";
     pub const KERNEL_ARCHITECTURE: &str = "kernel.architecture";
     pub const CPU_MODEL: &str = "cpu.model";
-    pub const CPU_CORES_VISIBLE: &str = "cpu.cores_visible";
+    pub const CPU_AFFINITY_ALLOWED_COUNT: &str = "cpu.affinity_allowed_count";
     pub const CPU_AFFINITY: &str = "cpu.affinity";
     pub const MEMORY_TOTAL_KIB: &str = "memory.total_kib";
     pub const MEMORY_AVAILABLE_KIB: &str = "memory.available_kib";
@@ -112,7 +112,7 @@ pub mod field_names {
             KERNEL_VERSION,
             KERNEL_ARCHITECTURE,
             CPU_MODEL,
-            CPU_CORES_VISIBLE,
+            CPU_AFFINITY_ALLOWED_COUNT,
             CPU_AFFINITY,
             MEMORY_TOTAL_KIB,
             MEMORY_AVAILABLE_KIB,
