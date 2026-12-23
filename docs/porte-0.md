@@ -4,8 +4,9 @@
 > **M**esuré · **E**mpilé · **G**aranti · **A**gent-ready
 > Catégorie : **explorateur stratigraphique de systèmes**, pas un fetch de plus.
 
-Porte 0 gelée par Rom le 2026-12-23 avec licence GPL-3.0. Rien n'est lancé, aucun dépôt
-créé, rien transmis à SubQ : le gel ne vaut pas autorisation de développement du lot 1.
+Porte 0 gelée par Rom le 2026-12-23 avec licence GPL-3.0. Dépôt documentaire
+Ruraam/Megafetch créé à sa demande le même jour ; aucun code, rien transmis à
+SubQ : le gel ne vaut pas autorisation de développement du lot 1.
 
 ## 1. Quatre piliers cœur
 1. **Stratigraphie** — les couches réelles du système, en graphe prouvé (voir §2).
