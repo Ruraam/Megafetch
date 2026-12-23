@@ -274,6 +274,28 @@ fn hard_fields(
             Field::known("state=unreadable".into(), Level::Lu, p),
         );
     }
+    // Hiérarchie partielle (au moins une observation + un ancêtre manquant) :
+    // jamais unlimited, jamais le minimum visible comme limite effective certaine.
+    // Les observations partielles restent en provenance.
+    if chain.read_any {
+        if let Some(m) = &missing_note {
+            let observed = match chain.finite_min {
+                Some(k) => format!(
+                    "minimum observé sur ancêtres visibles = {k} KiB (NON garanti effectif)"
+                ),
+                None if chain.max_seen => {
+                    "aucune limite finie observée, mais unlimited NON démontré".to_string()
+                }
+                None => "aucune limite observée".to_string(),
+            };
+            let p = Provenance::new(&base, "lecture partielle de la hiérarchie cgroup")
+                .with_limit(format!("state=partial: {observed}; {m}"));
+            return (
+                Field::unknown(p.clone()),
+                Field::known("state=partial".into(), Level::Lu, p),
+            );
+        }
+    }
     if let Some(kib) = chain.finite_min {
         let mut p = Provenance::new(
             &base,
@@ -320,6 +342,30 @@ fn soft_fields(chain: &Chain, label: &str, dirs: &[PathBuf]) -> (Field<u64>, Fie
         return (
             Field::unknown(p.clone()),
             Field::known("state=unreadable".into(), Level::Lu, p),
+        );
+    }
+    // Même règle que la limite dure : chain.missing n'est jamais ignoré,
+    // mais une absence totale de lecture reste "absent", pas "partial".
+    if chain.read_any && !chain.missing.is_empty() {
+        let observed = match chain.finite_min {
+            Some(k) => {
+                format!("minimum observé sur ancêtres visibles = {k} KiB (NON garanti effectif)")
+            }
+            None if chain.max_seen => {
+                "aucune limite souple finie observée, mais unlimited NON démontré".to_string()
+            }
+            None => "aucune limite souple observée".to_string(),
+        };
+        let p = Provenance::new(&base, "lecture partielle de la hiérarchie cgroup").with_limit(
+            format!(
+                "state=partial: {observed}; {} ancêtre(s) sans fichier: {}",
+                chain.missing.len(),
+                chain.missing.join("; ")
+            ),
+        );
+        return (
+            Field::unknown(p.clone()),
+            Field::known("state=partial".into(), Level::Lu, p),
         );
     }
     if let Some(kib) = chain.finite_min {

@@ -51,7 +51,14 @@ fn collect_hostname(ctx: &Context, conflicts: &mut Vec<Conflict>) -> Field<Strin
                         source: proc_path.to_string_lossy().into_owned(),
                         method: "lecture /proc/sys/kernel/hostname".into(),
                         freshness: "collecte".into(),
-                        limits: vec!["hostname noyau visible dans ce périmètre".into()],
+                        limits: {
+                            let mut l =
+                                vec!["hostname noyau visible dans ce périmètre".to_string()];
+                            if proc_truncated {
+                                l.push(truncation_limit());
+                            }
+                            l
+                        },
                     },
                     Candidate {
                         value: e.clone(),
@@ -69,11 +76,13 @@ fn collect_hostname(ctx: &Context, conflicts: &mut Vec<Conflict>) -> Field<Strin
             });
             // État conflit explicite : deux valeurs connues, aucune n'est choisie.
             // Niveau = minimum des candidats (la fiabilité du champ est bornée par la plus faible).
-            Field::conflict(
-                Level::Lu.min(Level::Declare),
+            let mut prov =
                 Provenance::new(proc_path.to_string_lossy(), "hostname: conflit proc vs env")
-                    .with_limit("conflit explicite: voir objet conflicts (aucun arbitrage)"),
-            )
+                    .with_limit("conflit explicite: voir objet conflicts (aucun arbitrage)");
+            if proc_truncated {
+                prov = prov.with_limit(truncation_limit());
+            }
+            Field::conflict(Level::Lu.min(Level::Declare), prov)
         }
         (Some(p), _) => {
             let mut prov = Provenance::new(
@@ -99,12 +108,18 @@ fn collect_hostname(ctx: &Context, conflicts: &mut Vec<Conflict>) -> Field<Strin
         (None, None) => {
             // Repli syscall uname(2) nodename / gethostname sans sous-processus.
             if let Some(name) = crate::probe::os::uname_hostname_fallback() {
-                return Field::known(
-                    name,
-                    Level::Lu,
-                    Provenance::new("syscall:uname", "appel système uname(2) nodename (repli procfs/env absent)")
-                        .with_limit("hostname noyau lu via uname(2) car /proc/sys/kernel/hostname et $HOSTNAME indisponibles"),
-                );
+                let mut prov = Provenance::new(
+                    "syscall:uname",
+                    "appel système uname(2) nodename (repli procfs/env absent)",
+                )
+                .with_limit("hostname noyau lu via uname(2) car /proc/sys/kernel/hostname et $HOSTNAME indisponibles");
+                if proc_truncated {
+                    prov = prov.with_limit(format!(
+                        "lecture procfs tronquée sans valeur ({}): le hostname noyau peut être masqué",
+                        truncation_limit()
+                    ));
+                }
+                return Field::known(name, Level::Lu, prov);
             }
             Field::unknown(
                 Provenance::new(proc_path.to_string_lossy(), "lecture hostname")

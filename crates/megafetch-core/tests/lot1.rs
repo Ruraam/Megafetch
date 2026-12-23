@@ -561,7 +561,9 @@ fn e02_cgroup_hierarchy_min_of_finite_ancestors() {
     write(&mp.join("memory.max"), "4294967296\n"); // 4 GiB
     write(&mp.join("a/memory.max"), "2147483648\n"); // 2 GiB
     write(&mp.join("a/b/memory.max"), "max\n");
+    write(&mp.join("memory.high"), "max\n");
     write(&mp.join("a/memory.high"), "1073741824\n"); // 1 GiB souple
+    write(&mp.join("a/b/memory.high"), "max\n");
     let report = megafetch_core::collect::collect(&ctx);
     assert_eq!(report.memory.scope_limit_kib.value, Some(2 * 1024 * 1024));
     assert_eq!(report.memory.soft_limit_kib.value, Some(1024 * 1024));
@@ -1137,6 +1139,7 @@ fn e02_multiple_cgroup2_mounts_try_candidates() {
     );
     write(&ctx.roots.proc.join("self/cgroup"), "0::/sub\n");
     write(&mp2.join("memory.max"), "1073741824\n"); // 1 GiB au montage compatible
+    write(&mp2.join("sub/memory.max"), "max\n");
     let r = megafetch_core::collect::collect(&ctx);
     assert_eq!(r.memory.scope_limit_kib.value, Some(1024 * 1024));
 }
@@ -1179,12 +1182,125 @@ fn e02_partial_hierarchy_missing_ancestor_reported() {
     write(&mp.join("memory.max"), "2147483648\n");
     write(&mp.join("a/b/memory.max"), "max\n");
     let r = megafetch_core::collect::collect(&ctx);
-    assert_eq!(r.memory.scope_limit_kib.value, Some(2 * 1024 * 1024));
+    // Hiérarchie partielle : le minimum visible n'est PAS une limite effective certaine.
+    assert!(r.memory.scope_limit_kib.value.is_none());
+    assert_eq!(
+        r.memory.scope_limit_source.value.as_deref(),
+        Some("state=partial")
+    );
     let limits = r.memory.scope_limit_kib.provenance.limits.join(" ");
     assert!(
         limits.contains("sans fichier"),
         "ancêtre manquant non rapporté: {limits}"
     );
+    assert!(
+        limits.contains("minimum observé"),
+        "observation partielle perdue: {limits}"
+    );
+    assert!(
+        limits.contains("NON garanti effectif"),
+        "limite présentée comme certaine: {limits}"
+    );
+}
+
+#[test]
+fn e01s_hostname_conflict_keeps_truncation() {
+    let cap = megafetch_core::probe::MAX_READ_BYTES;
+    let (_root, mut ctx) = base_fixture("e01s-host-conflict");
+    let mut host = String::from("proc-host\n");
+    while host.len() + 2 <= cap + 10 {
+        host.push_str("#\n");
+    }
+    write(&ctx.roots.proc.join("sys/kernel/hostname"), &host);
+    ctx.env = Env::from_pairs(vec![
+        ("USER", "alice"),
+        ("SHELL", "/bin/bash"),
+        ("TERM", "xterm"),
+        ("HOSTNAME", "env-host"),
+    ]);
+    let r = megafetch_core::collect::collect(&ctx);
+    let c = r
+        .conflicts
+        .iter()
+        .find(|c| c.field == "context.hostname")
+        .expect("conflit hostname attendu");
+    let proc_cand = c
+        .candidates
+        .iter()
+        .find(|x| x.source.contains("hostname"))
+        .expect("candidat procfs");
+    assert!(
+        proc_cand
+            .limits
+            .iter()
+            .any(|l| l.contains("truncated=true")),
+        "candidat procfs sans limite de troncature: {:?}",
+        proc_cand.limits
+    );
+    assert!(
+        r.context
+            .hostname
+            .provenance
+            .limits
+            .iter()
+            .any(|l| l.contains("truncated=true")),
+        "provenance du champ en conflit sans troncature"
+    );
+}
+
+#[test]
+fn e01s_uname_fallback_after_truncated_procfs_keeps_limit() {
+    let cap = megafetch_core::probe::MAX_READ_BYTES;
+    let (_root, mut ctx) = base_fixture("e01s-uname-host");
+    // Uniquement des sauts de ligne : après trim, aucune valeur, mais lecture tronquée.
+    write(
+        &ctx.roots.proc.join("sys/kernel/hostname"),
+        &"\n".repeat(cap + 10),
+    );
+    ctx.env = Env::from_pairs(vec![
+        ("USER", "alice"),
+        ("SHELL", "/bin/bash"),
+        ("TERM", "xterm"),
+    ]);
+    let r = megafetch_core::collect::collect(&ctx);
+    assert!(
+        r.context
+            .hostname
+            .provenance
+            .limits
+            .iter()
+            .any(|l| l.contains("truncated=true")),
+        "repli uname sans conservation de la troncature: {:?}",
+        r.context.hostname.provenance.limits
+    );
+}
+
+#[test]
+fn e02s_soft_partial_hierarchy_never_unlimited() {
+    let (_root, ctx) = base_fixture("e02s-soft-partial");
+    let mp = ctx.roots.sys.join("fs/cgroup");
+    fs::create_dir_all(mp.join("a/b")).unwrap();
+    write(
+        &ctx.roots.proc.join("self/mountinfo"),
+        &format!("30 1 0:26 / {} rw - cgroup2 cgroup rw\n", mp.display()),
+    );
+    write(&ctx.roots.proc.join("self/cgroup"), "0::/a/b\n");
+    write(&mp.join("memory.max"), "max\n");
+    write(&mp.join("memory.high"), "1073741824\n"); // 1 GiB sur la racine
+                                                    // a manquant, b illimité.
+    write(&mp.join("a/b/memory.high"), "max\n");
+    let r = megafetch_core::collect::collect(&ctx);
+    assert!(
+        r.memory.soft_limit_kib.value.is_none(),
+        "limite souple partielle ne doit pas être certaine"
+    );
+    assert_eq!(
+        r.memory.soft_limit_source.value.as_deref(),
+        Some("state=partial")
+    );
+    let limits = r.memory.soft_limit_kib.provenance.limits.join(" ");
+    assert!(limits.contains("minimum observé"), "{limits}");
+    assert!(limits.contains("NON garanti effectif"), "{limits}");
 }
 
 #[test]

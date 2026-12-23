@@ -140,3 +140,18 @@ le mandat change la sémantique : conflit explicite, UML comme noyau, cgroup via
 
 Compteurs : 66 tests (11 CLI + 8 core unitaires + 47 core intégration), debug et release.
 Les 57 tests du lot 1-sexies sont conservés.
+
+## Lot 1-septies-bis (reliquats E-01/E-02)
+
+- **E-01 hostname** : en conflit procfs/$HOSTNAME, le candidat procfs et la provenance du champ
+  portent `truncated=true` ; le repli uname après lecture procfs tronquée sans valeur conserve
+  aussi cette limite. Tests permanents sur les deux branches.
+- **E-02 hiérarchie partielle** : une observation partielle (au moins un ancêtre lu, au moins un
+  manquant) donne `state=partial`, valeur INCONNU : jamais `unlimited`, jamais le minimum visible
+  présenté comme limite effective certaine ; observations partielles conservées en provenance.
+  Même règle pour `soft_fields` (memory.high), qui n'ignore plus `chain.missing`.
+  Une absence totale de lecture reste `absent` (distinct de `not_mounted` et de `partial`).
+  L'attente du test de hiérarchie partielle a été revue en conséquence ; tests hard et soft ajoutés.
+
+Compteurs : 69 tests (11 CLI + 8 core unitaires + 50 core intégration), debug et release.
+Les 66 tests du lot 1-septies sont conservés (une attente de test revue comme autorisé).
