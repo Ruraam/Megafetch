@@ -1,0 +1,45 @@
+# MegaFetch
+
+**Toutes les couches. Aucun chiffre inventé.**
+**M**esuré · **E**mpilé · **G**aranti · **A**gent-ready
+
+MegaFetch est un **explorateur stratigraphique de systèmes** : il montre les couches
+réelles d'une machine — hôte, noyau, environnements imbriqués (PRoot, UML, Termux,
+conteneurs, VM), shell, terminal — sous forme de graphe prouvé, avec la provenance
+de chaque information affichée.
+
+Ce n'est pas un fetch de plus :
+
+- **Stratigraphie** : les couches et leurs relations, prouvées, pas devinées ;
+  ce qui est inaccessible depuis le processus courant reste explicitement inconnu.
+- **Provenance** : chaque champ porte son niveau — `MESURÉ`, `LU`, `DÉCLARÉ`,
+  `INCONNU` — sa source, sa méthode et ses limites.
+- **Contradictions affichées**, jamais arbitrées en silence.
+- **Autosobriété** : MegaFetch se mesure lui-même (temps, sous-processus, mémoire)
+  et affiche son propre coût. Collecte standard sans aucun sous-processus.
+- **Agent-ready** : JSON versionné, contexte borné pour agents IA, et `--redact`
+  en liste d'autorisation pour partager sans fuiter.
+
+## État
+
+**Porte 0 gelée le 2026-12-23.** Le concept, l'architecture et le séquencement en
+quatre lots sont figés dans [docs/porte-0.md](docs/porte-0.md). Aucun code n'est
+encore publié ; le lot 1 (cœur stratigraphique) démarrera sur décision explicite.
+
+Décisions gelées : Rust stable, zéro dépendance externe, root jamais requis,
+aucun réseau ni télémétrie, Linux ARM64 et x86-64 + Android/Termux d'abord,
+cibles mesurées de 5 ms et 1 Mio RSS.
+
+## Licence
+
+GPL-3.0 — voir [LICENSE](LICENSE).
+
+---
+
+*EN — MegaFetch is a stratigraphic system explorer: it maps the real layers of a
+machine (host, kernel, nested environments such as PRoot, UML, Termux, containers,
+VMs, shell, terminal) as a proven graph, with per-field provenance
+(measured / read / declared / unknown), displayed contradictions, self-measured
+sobriety, and agent-ready JSON. Design phase frozen on 2026-12-23
+([docs/porte-0.md](docs/porte-0.md), in French); no code published yet.
+GPL-3.0.*
