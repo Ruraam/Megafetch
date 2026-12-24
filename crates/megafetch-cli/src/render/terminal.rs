@@ -72,7 +72,10 @@ pub fn render(rr: &RedactedReport) -> String {
     }
 
     // Fields
-    if is_allowed(allowlist, F::SYSTEM_OS_NAME) || is_allowed(allowlist, F::SYSTEM_OS_VERSION) {
+    if is_allowed(allowlist, F::SYSTEM_OS_NAME)
+        || is_allowed(allowlist, F::SYSTEM_OS_VERSION)
+        || is_allowed(allowlist, F::SYSTEM_OS_ID)
+    {
         show_str(
             &mut out,
             "Système",
@@ -102,6 +105,7 @@ pub fn render(rr: &RedactedReport) -> String {
     }
     if is_allowed(allowlist, F::KERNEL_NAME)
         || is_allowed(allowlist, F::KERNEL_RELEASE)
+        || is_allowed(allowlist, F::KERNEL_VERSION)
         || is_allowed(allowlist, F::KERNEL_ARCHITECTURE)
     {
         show_str(

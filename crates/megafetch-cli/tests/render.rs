@@ -521,3 +521,56 @@ fn redaction_notice_omitted_when_envelope_masked() {
     assert!(!term.contains("MegaFetch"));
     assert!(!ai.contains("megafetch schema="));
 }
+
+#[test]
+fn system_block_opens_for_system_os_id_only() {
+    let ctx = fixture_ctx("sysidonly");
+    let report = megafetch_core::collect::collect(&ctx);
+    // allowlist contenant uniquement system.os_id
+    let rr = megafetch_core::redact::RedactedReport::scrub(&report, &[F::SYSTEM_OS_ID.to_string()]);
+    let term = megafetch_cli::render::terminal::render(&rr);
+    assert!(term.contains("ID:"), "ID line manquante: {term}");
+    assert!(term.contains("testos"), "valeur os_id manquante: {term}");
+    // rien d'autre de ce bloc (os_name, os_version absents)
+    assert!(
+        !term.contains("Version"),
+        "Version ne doit pas figurer: {term}"
+    );
+    assert!(
+        !term.contains("Système"),
+        "Système ne doit pas figurer: {term}"
+    );
+    // pas d'autre section (enveloppe masquée etc.)
+    assert!(
+        !term.contains("MegaFetch"),
+        "enveloppe ne doit pas figurer: {term}"
+    );
+}
+
+#[test]
+fn kernel_block_opens_for_kernel_version_only() {
+    let ctx = fixture_ctx("kernelversiononly");
+    let report = megafetch_core::collect::collect(&ctx);
+    // allowlist contenant uniquement kernel.version
+    let rr =
+        megafetch_core::redact::RedactedReport::scrub(&report, &[F::KERNEL_VERSION.to_string()]);
+    let term = megafetch_cli::render::terminal::render(&rr);
+    assert!(
+        term.contains("Version noyau:"),
+        "Version noyau manquante: {term}"
+    );
+    assert!(
+        term.contains("#1 SMP PREEMPT test"),
+        "valeur kernel.version manquante: {term}"
+    );
+    assert!(!term.contains("Noyau"), "Noyau ne doit pas figurer: {term}");
+    assert!(
+        !term.contains("Release"),
+        "Release ne doit pas figurer: {term}"
+    );
+    assert!(!term.contains("Arch"), "Arch ne doit pas figurer: {term}");
+    assert!(
+        !term.contains("MegaFetch"),
+        "enveloppe ne doit pas figurer: {term}"
+    );
+}
