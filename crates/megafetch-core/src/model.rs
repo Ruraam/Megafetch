@@ -99,8 +99,8 @@ impl Provenance {
 /// Un champ observé.
 /// - `Known` : `value` présente.
 /// - `Unknown` : `value` absente, `level` INCONNU, raison dans la provenance.
-/// - `Conflict` : `value` absente (aucun arbitrage), `level` = meilleur niveau des
-///   candidats, détails dans `Conflict` du rapport.
+/// - `Conflict` : `value` absente (aucun arbitrage), `level` = minimum des niveaux
+///   candidats (preuve la plus faible), détails dans `Conflict` du rapport.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Field<T> {
     pub value: Option<T>,

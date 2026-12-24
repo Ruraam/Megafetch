@@ -24,7 +24,8 @@ Statut: schéma 1 (lot 1). Non publié comme contrat stable externe avant lots s
 - `memory`
   - `total_kib`, `available_kib`, `scope_limit_kib`, `scope_limit_source` : champs
   - `soft_limit_kib`, `soft_limit_source` : limite souple (`memory.high`) séparée
-  - `scope_limit_source` porte un état explicite : `state=limited|unlimited|unreadable|not_mounted|outside_visible_hierarchy|absent`
+  - `scope_limit_source` et `soft_limit_source` portent un état explicite (même espace d'états) : `state=limited|unlimited|unreadable|not_mounted|outside_visible_hierarchy|absent|partial`
+  - Compatibilité (additif) : l'ajout de `partial` élargit l'énumération du schéma ; cette valeur est déjà émise par le code lot 1 pour une hiérarchie cgroup partiellement observable. La sémantique des autres états est inchangée.
 - `disk`
   - `scope_path`, `total_bytes`, `free_bytes`, `source` : champs
 - `uptime`
