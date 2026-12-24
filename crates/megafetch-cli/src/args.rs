@@ -22,10 +22,14 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Args, String> {
     let mut version = false;
     let mut budget: Option<usize> = None;
     let mut ai = false;
+    let mut json = false;
     let mut it = args.into_iter();
     while let Some(a) = it.next() {
         match a.as_str() {
-            "--json" => mode = Mode::Json,
+            "--json" => {
+                json = true;
+                mode = Mode::Json;
+            }
             "--ai" => {
                 ai = true;
             }
@@ -33,6 +37,9 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Args, String> {
                 let v = it
                     .next()
                     .ok_or_else(|| "--budget attend un nombre".to_string())?;
+                if v.starts_with('-') {
+                    return Err(format!("--budget attend un nombre, pas une option: {v}"));
+                }
                 budget = Some(
                     v.parse::<usize>()
                         .map_err(|_| format!("--budget: nombre invalide: {v}"))?,
@@ -42,6 +49,11 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Args, String> {
                 let v = it
                     .next()
                     .ok_or_else(|| "--redact attend une liste de champs (allowlist)".to_string())?;
+                if v.starts_with('-') {
+                    return Err(format!(
+                        "--redact attend une liste de champs, pas une option: {v}"
+                    ));
+                }
                 redact = Some(megafetch_core::redact::parse_allowlist(&v));
             }
             "--help" | "-h" => help = true,
@@ -61,6 +73,9 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Args, String> {
             _ => return Err(format!("argument inattendu: {a}")),
         }
     }
+    if json && ai {
+        return Err("modes incompatibles: --json et --ai sont exclusifs".into());
+    }
     if ai {
         let b = budget.ok_or_else(|| "--ai requiert --budget N".to_string())?;
         mode = Mode::Ai { budget: b };
@@ -77,4 +92,42 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Args, String> {
 
 pub fn usage() -> &'static str {
     "Usage: megafetch [--json] [--ai --budget N] [--redact CHAMPS]\n\n  --json              sortie JSON (schéma versionné)\n  --ai --budget N     contexte borné pour agent (N octets)\n  --redact CHAMPS     allowlist de champs (séparés par virgules), fail-closed\n  --help              aide\n  --version           version\n"
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(v: &[&str]) -> Result<Args, String> {
+        parse(v.iter().map(|s| s.to_string()))
+    }
+
+    #[test]
+    fn json_and_ai_are_rejected() {
+        let e = args(&["--json", "--ai", "--budget", "200"]).unwrap_err();
+        assert!(e.contains("incompatibles"));
+        let e = args(&["--ai", "--json", "--budget", "200"]).unwrap_err();
+        assert!(e.contains("incompatibles"));
+    }
+
+    #[test]
+    fn redact_rejects_option_like_value() {
+        let e = args(&["--redact", "--json"]).unwrap_err();
+        assert!(e.contains("pas une option"));
+    }
+
+    #[test]
+    fn budget_rejects_option_like_value() {
+        let e = args(&["--ai", "--budget", "--json"]).unwrap_err();
+        assert!(e.contains("pas une option"));
+    }
+
+    #[test]
+    fn valid_modes_still_parse() {
+        assert!(matches!(args(&["--json"]).unwrap().mode, Mode::Json));
+        assert!(matches!(
+            args(&["--ai", "--budget", "128"]).unwrap().mode,
+            Mode::Ai { budget: 128 }
+        ));
+    }
 }

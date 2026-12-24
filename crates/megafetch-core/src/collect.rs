@@ -72,10 +72,10 @@ pub fn collect(ctx: &Context) -> Report {
         binary_bytes,
         notes: vec![
             "collect_time_us: horloge monotone autour de collect() uniquement (hors rendu)".into(),
-            "render_time_us: horloge monotone autour du rendu (renseigné par le CLI), None si non mesuré".into(),
+            "render_time_us: durée (horloge monotone) de la passe de rendu unique émise, mesurée par le CLI ; la valeur est substituée dans la sortie après mesure (hors rendu). None/INCONNU si non mesuré ou si l'insertion dépasserait le budget --ai".into(),
             "rss_kib: VmRSS instantané lu depuis /proc/self/status au moment de la collecte (pas un pic)".into(),
             "rss_hwm_kib: VmHWM (pic RSS) lu depuis /proc/self/status si disponible".into(),
-            "subprocess_count=0 prouvé par absence de std::process::Command dans le chemin de collecte; vérification runtime strace non disponible dans cet environnement".into(),
+            "subprocess_count=0: compteur structurel (aucun std::process::Command dans le chemin de collecte), non instrumenté par tracing runtime".into(),
         ],
     };
 
