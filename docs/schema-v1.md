@@ -4,7 +4,10 @@ Statut: schéma 1 (lot 1). Non publié comme contrat stable externe avant lots s
 
 ## Rendu / Output
 
-`megafetch --json` émet un objet JSON déterministe (ordre stable, même entrée => même sortie).
+`megafetch --json` émet un objet JSON avec un ordre de champs stable (sérialisation manuelle, ordre fixe).
+La sortie n'est pas globalement déterministe à entrée système identique : des champs varient selon la collecte
+(`collect_time_us`, `render_time_us`, `rss_*`, horodatage/fraîcheur, valeurs observées). À rapport identique,
+les rendus JSON/terminal/AI sont stables (même entrée => même sortie de rendu).
 
 ## Structure (FR)
 
@@ -42,6 +45,26 @@ Statut: schéma 1 (lot 1). Non publié comme contrat stable externe avant lots s
 - `visibility_boundary` : `{label, reason}`
 - `sobriety` : `{collect_time_us, render_time_us|null, subprocess_count, rss_kib|null, rss_hwm_kib|null, binary_bytes|null, notes[]}`
 
+## Alias / compatibilité
+
+- Clés JSON : noms stables du schéma (`kernel.architecture`, `memory.*`, `system.os_name`, ...).
+- Clés AI (mode `--ai`) : compatibilité conservée ; certains noms sont des alias historiques :
+  `system.os` (= `system.os_name`), `kernel.arch` (= `kernel.architecture`), `mem.*` (= `memory.*`).
+  Les champs `system.os_version`, `system.os_id`, `kernel.version`, `mem.*_source`, `disk.scope_path`, `disk.source`
+  sont également émis en AI quand autorisés.
+- Quand l'enveloppe est masquée (`--redact` sans `envelope`), l'en-tête version/schéma et la notice de rédaction (`redaction: active ...` / `redaction=allowlist-fail-closed count=N`) sont omis des rendus terminal/AI.
+
+## JSON Schema
+
+Un schéma machine lisible est fourni : `docs/schema-v1.schema.json` (JSON Schema, draft 2020-12).
+
+Contrat du schéma (draft 2020-12) :
+- Les sections racines (`envelope`, `system`, `kernel`, `cpu`, `memory`, `disk`, `uptime`, `context`, `graph`, `detections`, `conflicts`, `visibility_boundary`, `sobriety`) restent optionnelles.
+- Les feuilles d'une section (`system.*`, `kernel.*`, ...) peuvent être absentes lorsqu'elles sont masquées par `--redact` (ex. `kernel` avec seulement `release`).
+- Une section, lorsqu'elle est présente, doit contenir au moins une propriété (`minProperties: 1`).
+- Quand l'enveloppe est présente et `redaction.active` est faux (sortie sans redaction), chaque section présente doit contenir toutes ses feuilles (required conditionnel via `if`/`then`).
+- Les contraintes de types et la `required` interne des champs (`value`, `level`, `state`, `provenance`) sont conservées.
+
 ## Champ / Field
 
 Chaque champ observé:
@@ -62,7 +85,8 @@ Chaque champ observé:
 
 ## EN summary
 
-- Deterministic JSON object, schema version 1.
+- JSON object with stable field ordering (manual serialization), schema version 1.
+- Same report input => same rendered output; values depending on runtime measurement (timings/RSS/freshness) may vary across collections.
 - Every observed field carries `value|null`, proof `level`, and `provenance` (source/method/freshness/limits).
 - Conflicts are explicit objects (no silent arbitration). A scope/perimeter difference is not a conflict.
 - Graph is the full stratigraphic graph; default terminal view is the linearized path.

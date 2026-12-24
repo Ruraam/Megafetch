@@ -71,8 +71,9 @@ fn fixture_ctx(name: &str) -> Context {
 fn json_is_deterministic() {
     let ctx = fixture_ctx("jsondet");
     let report = megafetch_core::collect::collect(&ctx);
-    let a = megafetch_cli::render::json::render(&report, None);
-    let b = megafetch_cli::render::json::render(&report, None);
+    let rr = megafetch_core::redact::RedactedReport::unredacted(report.clone());
+    let a = megafetch_cli::render::json::render(&rr);
+    let b = megafetch_cli::render::json::render(&rr);
     assert_eq!(a, b);
     // basic schema markers
     assert!(a.contains("\"schema_version\":1"));
@@ -85,14 +86,14 @@ fn json_is_deterministic() {
 #[test]
 fn redact_allowlist_hides_unlisted_fields() {
     let ctx = fixture_ctx("redact");
-    let mut report = megafetch_core::collect::collect(&ctx);
+    let report = megafetch_core::collect::collect(&ctx);
     let allow = vec![
         F::KERNEL_RELEASE.to_string(),
         F::SOBRIETY.to_string(),
         F::ENVELOPE.to_string(),
     ];
-    report.envelope.redaction = megafetch_core::model::RedactionState::allowlist(allow.clone());
-    let json = megafetch_cli::render::json::render(&report, Some(&allow));
+    let rr = megafetch_core::redact::RedactedReport::scrub(&report, &allow);
+    let json = megafetch_cli::render::json::render(&rr);
 
     assert!(
         json.contains("6.8.0-test"),
@@ -120,7 +121,8 @@ fn redact_allowlist_hides_unlisted_fields() {
 fn ai_budget_is_bounded() {
     let ctx = fixture_ctx("budget");
     let report = megafetch_core::collect::collect(&ctx);
-    let out = megafetch_cli::render::ai::render(&report, None, 120);
+    let rr = megafetch_core::redact::RedactedReport::unredacted(report.clone());
+    let out = megafetch_cli::render::ai::render(&rr, 120);
     assert!(
         out.len() <= 120,
         "output exceeded budget: {} > 120",
@@ -132,7 +134,10 @@ fn ai_budget_is_bounded() {
 fn ai_contains_proof_levels() {
     let ctx = fixture_ctx("ailevels");
     let report = megafetch_core::collect::collect(&ctx);
-    let out = megafetch_cli::render::ai::render(&report, None, 4000);
+    let out = megafetch_cli::render::ai::render(
+        &megafetch_core::redact::RedactedReport::unredacted(report.clone()),
+        4000,
+    );
     assert!(
         out.contains("[LU]")
             || out.contains("[DÉCLARÉ]")
@@ -153,13 +158,14 @@ fn terminal_control_sequences_are_neutralized() {
         ("HOSTNAME", "host\nFAKE: injected"),
     ]);
     let report = megafetch_core::collect::collect(&ctx);
-    let term = megafetch_cli::render::terminal::render(&report, None);
+    let rr = megafetch_core::redact::RedactedReport::unredacted(report.clone());
+    let term = megafetch_cli::render::terminal::render(&rr);
     assert!(!term.contains("\x1b[31m"));
     assert!(!term.contains("\x07"));
     assert!(!term.contains("FAKE: injected\nFAKE")); // no injected line break from value
     assert!(term.contains("\\x1b") || term.contains("\\x07") || term.contains("\\x0a"));
 
-    let ai = megafetch_cli::render::ai::render(&report, None, 4000);
+    let ai = megafetch_cli::render::ai::render(&rr, 4000);
     assert!(!ai.contains("\x1b[31m"));
     assert!(!ai.contains("\x07"));
 }
@@ -167,18 +173,16 @@ fn terminal_control_sequences_are_neutralized() {
 #[test]
 fn redact_allowlist_in_all_renders() {
     let ctx = fixture_ctx("redact-all");
-    let mut report = megafetch_core::collect::collect(&ctx);
+    let report = megafetch_core::collect::collect(&ctx);
     let allow = vec![
         F::KERNEL_RELEASE.to_string(),
         F::SOBRIETY.to_string(),
         F::ENVELOPE.to_string(),
     ];
-    report.envelope.redaction = megafetch_core::model::RedactionState::allowlist(allow.clone());
-    let a = Some(allow.as_slice());
-
-    let json = megafetch_cli::render::json::render(&report, a);
-    let term = megafetch_cli::render::terminal::render(&report, a);
-    let ai = megafetch_cli::render::ai::render(&report, a, 4000);
+    let rr = megafetch_core::redact::RedactedReport::scrub(&report, &allow);
+    let json = megafetch_cli::render::json::render(&rr);
+    let term = megafetch_cli::render::terminal::render(&rr);
+    let ai = megafetch_cli::render::ai::render(&rr, 4000);
 
     for out in [&json, &term, &ai] {
         assert!(!out.contains("testhost"), "hostname leaked: {out}");
@@ -201,7 +205,9 @@ fn json_is_valid_unicode_and_parseable_structure() {
         ("HOSTNAME", "hôte"),
     ]);
     let report = megafetch_core::collect::collect(&ctx);
-    let json = megafetch_cli::render::json::render(&report, None);
+    let json = megafetch_cli::render::json::render(
+        &megafetch_core::redact::RedactedReport::unredacted(report.clone()),
+    );
     // valid UTF-8 (String guarantees) and contains the unicode
     assert!(json.contains("éléphant"));
     assert!(json.contains("hôte"));
@@ -245,7 +251,10 @@ fn ai_budget_small_no_panic_and_bounded() {
     let ctx = fixture_ctx("smallbudget");
     let report = megafetch_core::collect::collect(&ctx);
     for budget in 0..=64 {
-        let out = megafetch_cli::render::ai::render(&report, None, budget);
+        let out = megafetch_cli::render::ai::render(
+            &megafetch_core::redact::RedactedReport::unredacted(report.clone()),
+            budget,
+        );
         assert!(out.len() <= budget, "budget={budget} len={}", out.len());
     }
 }
@@ -264,14 +273,12 @@ fn redact_no_leak_graph_conflict_provenance() {
     ]);
     // also make proc hostname differ to create conflict
     // base fixture already sets hostname to testhost
-    let mut report = megafetch_core::collect::collect(&ctx);
+    let report = megafetch_core::collect::collect(&ctx);
     let allow = vec![F::KERNEL_RELEASE.to_string(), F::SOBRIETY.to_string()];
-    report = megafetch_core::redact::scrub_report(&report, &allow);
-    report.envelope.redaction = megafetch_core::model::RedactionState::allowlist(allow.clone());
-    let a = Some(allow.as_slice());
-    let json = megafetch_cli::render::json::render(&report, a);
-    let term = megafetch_cli::render::terminal::render(&report, a);
-    let ai = megafetch_cli::render::ai::render(&report, a, 4000);
+    let rr = megafetch_core::redact::RedactedReport::scrub(&report, &allow);
+    let json = megafetch_cli::render::json::render(&rr);
+    let term = megafetch_cli::render::terminal::render(&rr);
+    let ai = megafetch_cli::render::ai::render(&rr, 4000);
     for out in [&json, &term, &ai] {
         assert!(!out.contains("SECRET_HOSTNAME"), "hostname leak: {out}");
         assert!(!out.contains("SECRETTERM"), "term leak: {out}");
@@ -304,13 +311,213 @@ fn e04_detections_present_in_all_renders() {
         ("PROOT_TMP_DIR", "/tmp/proot"),
     ]);
     let report = megafetch_core::collect::collect(&ctx);
-    let json = megafetch_cli::render::json::render(&report, None);
-    let term = megafetch_cli::render::terminal::render(&report, None);
-    let ai = megafetch_cli::render::ai::render(&report, None, 4000);
+    let rr = megafetch_core::redact::RedactedReport::unredacted(report.clone());
+    let json = megafetch_cli::render::json::render(&rr);
+    let term = megafetch_cli::render::terminal::render(&rr);
+    let ai = megafetch_cli::render::ai::render(&rr, 4000);
     assert!(json.contains("\"detections\""));
     assert!(term.contains("Détections"));
     assert!(ai.contains("detections="));
     for out in [&json, &term, &ai] {
         assert!(out.contains("proot"), "détection absente d'un rendu: {out}");
     }
+}
+
+#[test]
+fn ai_and_terminal_omit_envelope_header_when_envelope_masked() {
+    let ctx = fixture_ctx("noenv");
+    let report = megafetch_core::collect::collect(&ctx);
+    // allow only kernel release: envelope masked
+    let allow = vec![F::KERNEL_RELEASE.to_string()];
+    let rr = megafetch_core::redact::RedactedReport::scrub(&report, &allow);
+    let ai = megafetch_cli::render::ai::render(&rr, 4000);
+    let term = megafetch_cli::render::terminal::render(&rr);
+    assert!(
+        !ai.contains("megafetch schema="),
+        "AI header must be omitted when envelope masked: {ai}"
+    );
+    assert!(
+        !term.contains("MegaFetch"),
+        "terminal header must be omitted when envelope masked: {term}"
+    );
+    assert!(ai.contains("kernel.release="));
+    assert!(term.contains("Release"));
+}
+
+#[test]
+fn detections_gated_by_detections_field_not_graph() {
+    let ctx = fixture_ctx("detgate");
+    let report = megafetch_core::collect::collect(&ctx);
+    // allow GRAPH but not DETECTIONS
+    let allow = vec![F::GRAPH.to_string(), F::ENVELOPE.to_string()];
+    let rr = megafetch_core::redact::RedactedReport::scrub(&report, &allow);
+    let ai = megafetch_cli::render::ai::render(&rr, 4000);
+    let term = megafetch_cli::render::terminal::render(&rr);
+    let json = megafetch_cli::render::json::render(&rr);
+    assert!(ai.contains("strat="));
+    assert!(term.contains("Stratigraphie"));
+    assert!(json.contains("\"graph\""));
+    assert!(!ai.contains("detections="));
+    assert!(!term.contains("Détections"));
+    assert!(!json.contains("\"detections\""));
+}
+
+#[test]
+fn all_allowlisted_fields_are_rendered_when_allowed() {
+    let ctx = fixture_ctx("allfields");
+    let report = megafetch_core::collect::collect(&ctx);
+    let rr = megafetch_core::redact::RedactedReport::unredacted(report);
+    let json = megafetch_cli::render::json::render(&rr);
+    let term = megafetch_cli::render::terminal::render(&rr);
+    let ai = megafetch_cli::render::ai::render(&rr, 8000);
+
+    // JSON: all schema fields present
+    for key in [
+        "\"os_name\"",
+        "\"os_version\"",
+        "\"os_id\"",
+        "\"name\"",
+        "\"release\"",
+        "\"version\"",
+        "\"architecture\"",
+        "\"model\"",
+        "\"affinity_allowed_count\"",
+        "\"affinity\"",
+        "\"total_kib\"",
+        "\"available_kib\"",
+        "\"scope_limit_kib\"",
+        "\"scope_limit_source\"",
+        "\"soft_limit_kib\"",
+        "\"soft_limit_source\"",
+        "\"scope_path\"",
+        "\"total_bytes\"",
+        "\"free_bytes\"",
+        "\"source\"",
+        "\"seconds\"",
+        "\"user\"",
+        "\"hostname\"",
+        "\"shell\"",
+        "\"terminal_type\"",
+        "\"tty_path\"",
+        "\"graph\"",
+        "\"detections\"",
+        "\"conflicts\"",
+        "\"visibility_boundary\"",
+        "\"sobriety\"",
+        "\"envelope\"",
+    ] {
+        assert!(json.contains(key), "json missing {key}");
+    }
+
+    // AI: stable/compat keys present (aliases preserved)
+    for key in [
+        "system.os=",
+        "system.os_version=",
+        "system.os_id=",
+        "kernel.name=",
+        "kernel.release=",
+        "kernel.arch=",
+        "kernel.version=",
+        "cpu.model=",
+        "cpu.affinity_allowed_count=",
+        "cpu.affinity=",
+        "mem.total_kib=",
+        "mem.available_kib=",
+        "mem.scope_limit_kib=",
+        "mem.scope_limit_source=",
+        "mem.soft_limit_kib=",
+        "mem.soft_limit_source=",
+        "disk.total_bytes=",
+        "disk.free_bytes=",
+        "disk.scope_path=",
+        "disk.source=",
+        "uptime.seconds=",
+        "context.user=",
+        "context.hostname=",
+        "context.shell=",
+        "context.terminal_type=",
+        "context.tty_path=",
+        "conflicts.count=",
+        "boundary=",
+        "sobriety.collect_time_us=",
+    ] {
+        assert!(ai.contains(key), "ai missing {key}");
+    }
+
+    // Terminal: representative labels for all field groups
+    for key in [
+        "Système:",
+        "Version:",
+        "ID:",
+        "Noyau:",
+        "Release:",
+        "Version noyau:",
+        "Arch:",
+        "CPU:",
+        "Cœurs autorisés",
+        "Affinité CPU:",
+        "RAM totale:",
+        "RAM dispo:",
+        "Limite dure:",
+        "Source lim. dure:",
+        "Limite souple:",
+        "Source lim. souple:",
+        "Disque total:",
+        "Disque libre:",
+        "Périmètre disque:",
+        "Source disque:",
+        "Uptime (s):",
+        "Utilisateur:",
+        "Hostname:",
+        "Shell:",
+        "Terminal (type):",
+        "TTY:",
+        "Frontière:",
+        "Autosobriété",
+    ] {
+        assert!(term.contains(key), "terminal missing {key}");
+    }
+}
+
+#[test]
+fn redaction_notice_present_when_envelope_allowed() {
+    let ctx = fixture_ctx("notice-on");
+    let report = megafetch_core::collect::collect(&ctx);
+    // allowlist contenant uniquement envelope : redaction active, enveloppe autorisée
+    let rr = megafetch_core::redact::RedactedReport::scrub(&report, &[F::ENVELOPE.to_string()]);
+    let term = megafetch_cli::render::terminal::render(&rr);
+    let ai = megafetch_cli::render::ai::render(&rr, 4000);
+    assert!(
+        term.contains("redaction: active (allowlist fail-closed, 1 champs autorisés)"),
+        "terminal notice manquante: {term}"
+    );
+    assert!(
+        ai.contains("redaction=allowlist-fail-closed count=1"),
+        "ai notice manquante: {ai}"
+    );
+    // l'enveloppe étant autorisée, l'en-tête version/schéma est présent
+    assert!(term.contains("MegaFetch"));
+    assert!(ai.contains("megafetch schema="));
+}
+
+#[test]
+fn redaction_notice_omitted_when_envelope_masked() {
+    let ctx = fixture_ctx("notice-off");
+    let report = megafetch_core::collect::collect(&ctx);
+    // allowlist sans envelope : enveloppe masquée, notice donc masquée
+    let rr =
+        megafetch_core::redact::RedactedReport::scrub(&report, &[F::KERNEL_RELEASE.to_string()]);
+    let term = megafetch_cli::render::terminal::render(&rr);
+    let ai = megafetch_cli::render::ai::render(&rr, 4000);
+    assert!(
+        !term.contains("redaction: active"),
+        "terminal notice doit être omise quand l'enveloppe est masquée: {term}"
+    );
+    assert!(
+        !ai.contains("redaction=allowlist-fail-closed"),
+        "ai notice doit être omise quand l'enveloppe est masquée: {ai}"
+    );
+    // l'en-tête version/schéma reste omis (règle déjà vérée ailleurs)
+    assert!(!term.contains("MegaFetch"));
+    assert!(!ai.contains("megafetch schema="));
 }

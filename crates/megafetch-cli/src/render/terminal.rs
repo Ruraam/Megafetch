@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use megafetch_core::model::Field;
-use megafetch_core::redact::is_allowed;
-use megafetch_core::report::{field_names as F, Report};
+use megafetch_core::redact::{is_allowed, RedactedReport};
+use megafetch_core::report::field_names as F;
 use std::env;
 
-pub fn render(report: &Report, allowlist: Option<&[String]>) -> String {
+pub fn render(rr: &RedactedReport) -> String {
+    let report = rr.report();
+    let allowlist = rr.allowlist();
     let mut out = String::new();
     let color = use_color();
     let (b, d, r) = if color {
@@ -14,18 +16,20 @@ pub fn render(report: &Report, allowlist: Option<&[String]>) -> String {
         ("", "", "")
     };
 
-    pushln(
-        &mut out,
-        &format!(
-            "{b}MegaFetch{r}  {}  (schéma {})",
-            report.envelope.megafetch_version, report.envelope.schema_version
-        ),
-    );
-    pushln(
-        &mut out,
-        &format!("{d}Mesuré · Empilé · Garanti · Agent-ready{r}"),
-    );
-    out.push('\n');
+    if is_allowed(allowlist, F::ENVELOPE) {
+        pushln(
+            &mut out,
+            &format!(
+                "{b}MegaFetch{r}  {}  (schéma {})",
+                report.envelope.megafetch_version, report.envelope.schema_version
+            ),
+        );
+        pushln(
+            &mut out,
+            &format!("{d}Mesuré · Empilé · Garanti · Agent-ready{r}"),
+        );
+        out.push('\n');
+    }
 
     // Stratigraphie (linéarisé)
     if is_allowed(allowlist, F::GRAPH) {
@@ -47,24 +51,24 @@ pub fn render(report: &Report, allowlist: Option<&[String]>) -> String {
             );
         }
         out.push('\n');
-        if !report.detections.is_empty() {
+    }
+    if is_allowed(allowlist, F::DETECTIONS) && !report.detections.is_empty() {
+        pushln(
+            &mut out,
+            &format!("{b}Détections{r} (toutes, sans élection)"),
+        );
+        for d in &report.detections {
             pushln(
                 &mut out,
-                &format!("{b}Détections{r} (toutes, sans élection)"),
+                &format!(
+                    "  - {} [{}] : {}",
+                    d.name,
+                    d.level.as_str(),
+                    d.indices.join("; ")
+                ),
             );
-            for d in &report.detections {
-                pushln(
-                    &mut out,
-                    &format!(
-                        "  - {} [{}] : {}",
-                        d.name,
-                        d.level.as_str(),
-                        d.indices.join("; ")
-                    ),
-                );
-            }
-            out.push('\n');
         }
+        out.push('\n');
     }
 
     // Fields
@@ -113,6 +117,13 @@ pub fn render(report: &Report, allowlist: Option<&[String]>) -> String {
             &report.kernel.release,
             allowlist,
             F::KERNEL_RELEASE,
+        );
+        show_str(
+            &mut out,
+            "Version noyau",
+            &report.kernel.version,
+            allowlist,
+            F::KERNEL_VERSION,
         );
         show_str(
             &mut out,
@@ -171,6 +182,15 @@ pub fn render(report: &Report, allowlist: Option<&[String]>) -> String {
             F::MEMORY_SCOPE_LIMIT_KIB,
         );
     }
+    if is_allowed(allowlist, F::MEMORY_SCOPE_LIMIT_SOURCE) {
+        show_str(
+            &mut out,
+            "Source lim. dure",
+            &report.memory.scope_limit_source,
+            allowlist,
+            F::MEMORY_SCOPE_LIMIT_SOURCE,
+        );
+    }
     if is_allowed(allowlist, F::MEMORY_SOFT_LIMIT_KIB) {
         show_mem(
             &mut out,
@@ -178,6 +198,15 @@ pub fn render(report: &Report, allowlist: Option<&[String]>) -> String {
             &report.memory.soft_limit_kib,
             allowlist,
             F::MEMORY_SOFT_LIMIT_KIB,
+        );
+    }
+    if is_allowed(allowlist, F::MEMORY_SOFT_LIMIT_SOURCE) {
+        show_str(
+            &mut out,
+            "Source lim. souple",
+            &report.memory.soft_limit_source,
+            allowlist,
+            F::MEMORY_SOFT_LIMIT_SOURCE,
         );
     }
 
@@ -197,6 +226,24 @@ pub fn render(report: &Report, allowlist: Option<&[String]>) -> String {
             &report.disk.free_bytes,
             allowlist,
             F::DISK_FREE_BYTES,
+        );
+    }
+    if is_allowed(allowlist, F::DISK_SCOPE_PATH) {
+        show_str(
+            &mut out,
+            "Périmètre disque",
+            &report.disk.scope_path,
+            allowlist,
+            F::DISK_SCOPE_PATH,
+        );
+    }
+    if is_allowed(allowlist, F::DISK_SOURCE) {
+        show_str(
+            &mut out,
+            "Source disque",
+            &report.disk.source,
+            allowlist,
+            F::DISK_SOURCE,
         );
     }
 
@@ -320,8 +367,9 @@ pub fn render(report: &Report, allowlist: Option<&[String]>) -> String {
         }
     }
 
-    // Redaction notice
-    if report.envelope.redaction.active {
+    // Redaction notice : alignée sur la règle de masquage de l'enveloppe,
+    // comme l'en-tête version/schéma.
+    if is_allowed(allowlist, F::ENVELOPE) && report.envelope.redaction.active {
         out.push('\n');
         pushln(
             &mut out,

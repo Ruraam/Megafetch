@@ -4,10 +4,12 @@ use megafetch_core::graph::{Edge, Graph};
 use megafetch_core::model::{
     Candidate, Conflict, Envelope, Field, Provenance, RedactionState, Sobriety, VisibilityBoundary,
 };
-use megafetch_core::redact::is_allowed;
-use megafetch_core::report::{field_names as F, Report};
+use megafetch_core::redact::{is_allowed, RedactedReport};
+use megafetch_core::report::field_names as F;
 
-pub fn render(report: &Report, allowlist: Option<&[String]>) -> String {
+pub fn render(rr: &RedactedReport) -> String {
+    let report = rr.report();
+    let allowlist = rr.allowlist();
     let mut o = Json::new();
     o.obj_open();
     // envelope

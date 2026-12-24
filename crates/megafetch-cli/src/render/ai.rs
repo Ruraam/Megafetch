@@ -1,15 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use megafetch_core::model::Field;
-use megafetch_core::redact::is_allowed;
-use megafetch_core::report::{field_names as F, Report};
+use megafetch_core::redact::{is_allowed, RedactedReport};
+use megafetch_core::report::field_names as F;
 
-pub fn render(report: &Report, allowlist: Option<&[String]>, budget: usize) -> String {
+pub fn render(rr: &RedactedReport, budget: usize) -> String {
+    let report = rr.report();
+    let allowlist = rr.allowlist();
     let mut lines: Vec<String> = Vec::new();
-    lines.push(format!(
-        "megafetch schema={} v={}",
-        report.envelope.schema_version, report.envelope.megafetch_version
-    ));
+    if is_allowed(allowlist, F::ENVELOPE) {
+        lines.push(format!(
+            "megafetch schema={} v={}",
+            report.envelope.schema_version, report.envelope.megafetch_version
+        ));
+    }
 
     // strat path
     if is_allowed(allowlist, F::GRAPH) {
@@ -19,22 +23,37 @@ pub fn render(report: &Report, allowlist: Option<&[String]>, budget: usize) -> S
             .map(|(d, n)| format!("{}{}:{}", "  ".repeat(*d), n.kind.as_str(), n.label))
             .collect();
         lines.push(format!("strat=\n{}", names.join("\n")));
-        if !report.detections.is_empty() {
-            let dets: Vec<String> = report
-                .detections
-                .iter()
-                .map(|d| format!("{}[{}]", d.name, d.level.as_str()))
-                .collect();
-            lines.push(format!("detections={}", dets.join(",")));
-        }
+    }
+    if is_allowed(allowlist, F::DETECTIONS) && !report.detections.is_empty() {
+        let dets: Vec<String> = report
+            .detections
+            .iter()
+            .map(|d| format!("{}[{}]", d.name, d.level.as_str()))
+            .collect();
+        lines.push(format!("detections={}", dets.join(",")));
     }
 
+    // clé AI historique conservée: system.os (= system.os_name)
     push_str(
         &mut lines,
         "system.os",
         &report.system.os_name,
         allowlist,
         F::SYSTEM_OS_NAME,
+    );
+    push_str(
+        &mut lines,
+        "system.os_version",
+        &report.system.os_version,
+        allowlist,
+        F::SYSTEM_OS_VERSION,
+    );
+    push_str(
+        &mut lines,
+        "system.os_id",
+        &report.system.os_id,
+        allowlist,
+        F::SYSTEM_OS_ID,
     );
     push_str(
         &mut lines,
@@ -57,6 +76,14 @@ pub fn render(report: &Report, allowlist: Option<&[String]>, budget: usize) -> S
         allowlist,
         F::KERNEL_ARCHITECTURE,
     );
+    // alias schéma: kernel.architecture ; clé AI conservée: kernel.arch
+    push_str(
+        &mut lines,
+        "kernel.version",
+        &report.kernel.version,
+        allowlist,
+        F::KERNEL_VERSION,
+    );
     push_str(
         &mut lines,
         "cpu.model",
@@ -70,6 +97,13 @@ pub fn render(report: &Report, allowlist: Option<&[String]>, budget: usize) -> S
         &report.cpu.affinity_allowed_count,
         allowlist,
         F::CPU_AFFINITY_ALLOWED_COUNT,
+    );
+    push_str(
+        &mut lines,
+        "cpu.affinity",
+        &report.cpu.affinity,
+        allowlist,
+        F::CPU_AFFINITY,
     );
     push_u64(
         &mut lines,
@@ -99,6 +133,20 @@ pub fn render(report: &Report, allowlist: Option<&[String]>, budget: usize) -> S
         allowlist,
         F::MEMORY_SOFT_LIMIT_KIB,
     );
+    push_str(
+        &mut lines,
+        "mem.scope_limit_source",
+        &report.memory.scope_limit_source,
+        allowlist,
+        F::MEMORY_SCOPE_LIMIT_SOURCE,
+    );
+    push_str(
+        &mut lines,
+        "mem.soft_limit_source",
+        &report.memory.soft_limit_source,
+        allowlist,
+        F::MEMORY_SOFT_LIMIT_SOURCE,
+    );
     push_u64(
         &mut lines,
         "disk.total_bytes",
@@ -112,6 +160,20 @@ pub fn render(report: &Report, allowlist: Option<&[String]>, budget: usize) -> S
         &report.disk.free_bytes,
         allowlist,
         F::DISK_FREE_BYTES,
+    );
+    push_str(
+        &mut lines,
+        "disk.scope_path",
+        &report.disk.scope_path,
+        allowlist,
+        F::DISK_SCOPE_PATH,
+    );
+    push_str(
+        &mut lines,
+        "disk.source",
+        &report.disk.source,
+        allowlist,
+        F::DISK_SOURCE,
     );
     push_u64(
         &mut lines,
@@ -212,7 +274,7 @@ pub fn render(report: &Report, allowlist: Option<&[String]>, budget: usize) -> S
                 .unwrap_or_else(|| "INCONNU".into())
         ));
     }
-    if report.envelope.redaction.active {
+    if is_allowed(allowlist, F::ENVELOPE) && report.envelope.redaction.active {
         lines.push(format!(
             "redaction=allowlist-fail-closed count={}",
             report.envelope.redaction.allowed_fields.len()

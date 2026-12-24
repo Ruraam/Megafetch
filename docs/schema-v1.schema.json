@@ -1,0 +1,692 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Ruraam/Megafetch/docs/schema-v1.schema.json",
+  "title": "MegaFetch Report Schema v1",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "envelope": {
+      "$ref": "#/$defs/envelope"
+    },
+    "system": {
+      "$ref": "#/$defs/system"
+    },
+    "kernel": {
+      "$ref": "#/$defs/kernel"
+    },
+    "cpu": {
+      "$ref": "#/$defs/cpu"
+    },
+    "memory": {
+      "$ref": "#/$defs/memory"
+    },
+    "disk": {
+      "$ref": "#/$defs/disk"
+    },
+    "uptime": {
+      "$ref": "#/$defs/uptime"
+    },
+    "context": {
+      "$ref": "#/$defs/context"
+    },
+    "graph": {
+      "$ref": "#/$defs/graph"
+    },
+    "detections": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/detection"
+      }
+    },
+    "conflicts": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/conflict"
+      }
+    },
+    "visibility_boundary": {
+      "$ref": "#/$defs/visibility_boundary"
+    },
+    "sobriety": {
+      "$ref": "#/$defs/sobriety"
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "required": ["envelope"],
+        "properties": {
+          "envelope": {
+            "required": ["redaction"],
+            "properties": {
+              "redaction": {
+                "required": ["active"],
+                "properties": {
+                  "active": {
+                    "const": false
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "system": {
+            "required": [
+              "os_name",
+              "os_version",
+              "os_id"
+            ]
+          },
+          "kernel": {
+            "required": [
+              "name",
+              "release",
+              "version",
+              "architecture"
+            ]
+          },
+          "cpu": {
+            "required": [
+              "model",
+              "affinity_allowed_count",
+              "affinity"
+            ]
+          },
+          "memory": {
+            "required": [
+              "total_kib",
+              "available_kib",
+              "scope_limit_kib",
+              "scope_limit_source",
+              "soft_limit_kib",
+              "soft_limit_source"
+            ]
+          },
+          "disk": {
+            "required": [
+              "scope_path",
+              "total_bytes",
+              "free_bytes",
+              "source"
+            ]
+          },
+          "uptime": {
+            "required": [
+              "seconds"
+            ]
+          },
+          "context": {
+            "required": [
+              "user",
+              "hostname",
+              "shell",
+              "terminal_type",
+              "tty_path"
+            ]
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "level": {
+      "type": "string",
+      "enum": [
+        "MESURÉ",
+        "LU",
+        "DÉCLARÉ",
+        "INCONNU"
+      ]
+    },
+    "state": {
+      "type": "string",
+      "enum": [
+        "connu",
+        "inconnu",
+        "conflit"
+      ]
+    },
+    "provenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "source",
+        "method",
+        "freshness",
+        "limits"
+      ],
+      "properties": {
+        "source": {
+          "type": "string"
+        },
+        "method": {
+          "type": "string"
+        },
+        "freshness": {
+          "type": "string"
+        },
+        "limits": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "string_field": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "value",
+        "level",
+        "state",
+        "provenance"
+      ],
+      "properties": {
+        "value": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "level": {
+          "$ref": "#/$defs/level"
+        },
+        "state": {
+          "$ref": "#/$defs/state"
+        },
+        "provenance": {
+          "$ref": "#/$defs/provenance"
+        }
+      }
+    },
+    "u64_field": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "value",
+        "level",
+        "state",
+        "provenance"
+      ],
+      "properties": {
+        "value": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "level": {
+          "$ref": "#/$defs/level"
+        },
+        "state": {
+          "$ref": "#/$defs/state"
+        },
+        "provenance": {
+          "$ref": "#/$defs/provenance"
+        }
+      }
+    },
+    "envelope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "megafetch_version",
+        "schema_version",
+        "probes",
+        "measurement_conditions",
+        "limitations",
+        "redaction"
+      ],
+      "properties": {
+        "megafetch_version": {
+          "type": "string"
+        },
+        "schema_version": {
+          "type": "integer",
+          "const": 1
+        },
+        "probes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "name",
+              "version"
+            ],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "version": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "measurement_conditions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "limitations": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "redaction": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "active",
+            "mode",
+            "allowed_fields"
+          ],
+          "properties": {
+            "active": {
+              "type": "boolean"
+            },
+            "mode": {
+              "type": "string"
+            },
+            "allowed_fields": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    },
+    "system": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "os_name": {
+          "$ref": "#/$defs/string_field"
+        },
+        "os_version": {
+          "$ref": "#/$defs/string_field"
+        },
+        "os_id": {
+          "$ref": "#/$defs/string_field"
+        }
+      }
+    },
+    "kernel": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/string_field"
+        },
+        "release": {
+          "$ref": "#/$defs/string_field"
+        },
+        "version": {
+          "$ref": "#/$defs/string_field"
+        },
+        "architecture": {
+          "$ref": "#/$defs/string_field"
+        }
+      }
+    },
+    "cpu": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "model": {
+          "$ref": "#/$defs/string_field"
+        },
+        "affinity_allowed_count": {
+          "$ref": "#/$defs/u64_field"
+        },
+        "affinity": {
+          "$ref": "#/$defs/string_field"
+        }
+      }
+    },
+    "memory": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "total_kib": {
+          "$ref": "#/$defs/u64_field"
+        },
+        "available_kib": {
+          "$ref": "#/$defs/u64_field"
+        },
+        "scope_limit_kib": {
+          "$ref": "#/$defs/u64_field"
+        },
+        "scope_limit_source": {
+          "$ref": "#/$defs/string_field"
+        },
+        "soft_limit_kib": {
+          "$ref": "#/$defs/u64_field"
+        },
+        "soft_limit_source": {
+          "$ref": "#/$defs/string_field"
+        }
+      }
+    },
+    "disk": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "scope_path": {
+          "$ref": "#/$defs/string_field"
+        },
+        "total_bytes": {
+          "$ref": "#/$defs/u64_field"
+        },
+        "free_bytes": {
+          "$ref": "#/$defs/u64_field"
+        },
+        "source": {
+          "$ref": "#/$defs/string_field"
+        }
+      }
+    },
+    "uptime": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "seconds": {
+          "$ref": "#/$defs/u64_field"
+        }
+      }
+    },
+    "context": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "user": {
+          "$ref": "#/$defs/string_field"
+        },
+        "hostname": {
+          "$ref": "#/$defs/string_field"
+        },
+        "shell": {
+          "$ref": "#/$defs/string_field"
+        },
+        "terminal_type": {
+          "$ref": "#/$defs/string_field"
+        },
+        "tty_path": {
+          "$ref": "#/$defs/string_field"
+        }
+      }
+    },
+    "graph": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "nodes",
+        "edges"
+      ],
+      "properties": {
+        "nodes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/node"
+          }
+        },
+        "edges": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/edge"
+          }
+        }
+      }
+    },
+    "node": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "kind",
+        "label",
+        "level",
+        "details"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "level": {
+          "$ref": "#/$defs/level"
+        },
+        "details": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "key",
+              "value"
+            ],
+            "properties": {
+              "key": {
+                "type": "string"
+              },
+              "value": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    },
+    "edge": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "from",
+        "to",
+        "kind",
+        "level",
+        "provenance"
+      ],
+      "properties": {
+        "from": {
+          "type": "string"
+        },
+        "to": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "level": {
+          "$ref": "#/$defs/level"
+        },
+        "provenance": {
+          "$ref": "#/$defs/provenance"
+        }
+      }
+    },
+    "detection": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "level",
+        "indices",
+        "false_positives"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "level": {
+          "$ref": "#/$defs/level"
+        },
+        "indices": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "false_positives": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "conflict": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "field",
+        "candidates",
+        "note"
+      ],
+      "properties": {
+        "field": {
+          "type": "string"
+        },
+        "candidates": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/candidate"
+          }
+        },
+        "note": {
+          "type": "string"
+        }
+      }
+    },
+    "candidate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "value",
+        "level",
+        "source",
+        "method",
+        "freshness",
+        "limits"
+      ],
+      "properties": {
+        "value": {
+          "type": "string"
+        },
+        "level": {
+          "$ref": "#/$defs/level"
+        },
+        "source": {
+          "type": "string"
+        },
+        "method": {
+          "type": "string"
+        },
+        "freshness": {
+          "type": "string"
+        },
+        "limits": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "visibility_boundary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "label",
+        "reason"
+      ],
+      "properties": {
+        "label": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        }
+      }
+    },
+    "sobriety": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "collect_time_us",
+        "render_time_us",
+        "subprocess_count",
+        "rss_kib",
+        "rss_hwm_kib",
+        "binary_bytes",
+        "notes"
+      ],
+      "properties": {
+        "collect_time_us": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "render_time_us": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "subprocess_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "rss_kib": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "rss_hwm_kib": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "binary_bytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "notes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}

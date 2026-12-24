@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use megafetch_core::collect;
-use megafetch_core::model::RedactionState;
 use megafetch_core::probe::Context;
+use megafetch_core::redact::RedactedReport;
 use std::io::{self, Write};
 use std::process::ExitCode;
 
@@ -89,9 +89,9 @@ fn main() -> ExitCode {
     }
 
     let ctx = Context::system();
-    let mut report = collect::collect(&ctx);
+    let report = collect::collect(&ctx);
 
-    if let Some(ref list) = args.redact {
+    let redacted = if let Some(ref list) = args.redact {
         // --redact active sans champ connu : allowlist vide = tout masqué (fail-closed),
         // mais on avertit explicitement pour éviter la fausse confiance.
         let unknown: Vec<String> = list
@@ -107,23 +107,21 @@ fn main() -> ExitCode {
                 );
             }
         }
-        report = megafetch_core::redact::scrub_report(&report, list);
-        report.envelope.redaction = RedactionState::allowlist(list.clone());
-    }
+        RedactedReport::scrub(&report, list)
+    } else {
+        RedactedReport::unredacted(report)
+    };
 
-    let allowlist = args.redact.as_deref();
     // Rendu unique (celui émis) : on mesure la durée de cette passe de rendu.
     // La valeur est ensuite substituée dans la chaîne produite (hors rendu) ;
     // en --ai, la substitution n'est appliquée que si le budget reste respecté.
-    report.sobriety.render_time_us = None;
+    let for_render = redacted.with_render_time_unknown();
     let render_start = std::time::Instant::now();
     let output = match &args.mode {
-        megafetch_cli::args::Mode::Terminal => {
-            megafetch_cli::render::terminal::render(&report, allowlist)
-        }
-        megafetch_cli::args::Mode::Json => megafetch_cli::render::json::render(&report, allowlist),
+        megafetch_cli::args::Mode::Terminal => megafetch_cli::render::terminal::render(&for_render),
+        megafetch_cli::args::Mode::Json => megafetch_cli::render::json::render(&for_render),
         megafetch_cli::args::Mode::Ai { budget } => {
-            megafetch_cli::render::ai::render(&report, allowlist, *budget)
+            megafetch_cli::render::ai::render(&for_render, *budget)
         }
     };
     let render_us = render_start.elapsed().as_micros() as u64;

@@ -26,7 +26,51 @@ pub fn parse_allowlist(spec: &str) -> Vec<String> {
 use crate::model::{Candidate, Field, Provenance};
 use crate::report::{field_names as F, Report};
 
-pub fn scrub_report(report: &Report, allowlist: &[String]) -> Report {
+/// Rapport dont les champs ont été filtrés par `scrub_report` (ou marqué non-redacté).
+/// Frontière de type : les rendus publics n'acceptent que ce type, ce qui empêche
+/// d'exposer des données sensibles en contournant le scrub.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RedactedReport {
+    report: Report,
+    /// None = pas de rédaction (vue complète). Some = allowlist appliquée (rapport déjà scrubé).
+    allowlist: Option<Vec<String>>,
+}
+
+impl RedactedReport {
+    /// Enveloppe un rapport sans rédaction (vue complète). Aucune donnée masquée.
+    pub fn unredacted(report: Report) -> Self {
+        Self {
+            report,
+            allowlist: None,
+        }
+    }
+
+    /// Construit un rapport scrubé (fail-closed) à partir d'une allowlist.
+    pub fn scrub(report: &Report, allowlist: &[String]) -> Self {
+        scrub_report(report, allowlist)
+    }
+
+    pub fn report(&self) -> &Report {
+        &self.report
+    }
+
+    pub fn allowlist(&self) -> Option<&[String]> {
+        self.allowlist.as_deref()
+    }
+
+    /// Copie avec render_time_us=None (placeholder pour mesure cohérente).
+    /// Préserve le statut de rédaction.
+    pub fn with_render_time_unknown(&self) -> Self {
+        let mut report = self.report.clone();
+        report.sobriety.render_time_us = None;
+        Self {
+            report,
+            allowlist: self.allowlist.clone(),
+        }
+    }
+}
+
+pub fn scrub_report(report: &Report, allowlist: &[String]) -> RedactedReport {
     let mut r = report.clone();
     let a = Some(allowlist);
     let red = Provenance::new("redacted", "masqué par --redact allowlist");
@@ -134,6 +178,18 @@ pub fn scrub_report(report: &Report, allowlist: &[String]) -> Report {
         &red_prov,
     );
     scrub_field(
+        &mut r.memory.soft_limit_kib,
+        is_allowed(a, F::MEMORY_SOFT_LIMIT_KIB),
+        &red,
+        &red_prov,
+    );
+    scrub_field(
+        &mut r.memory.soft_limit_source,
+        is_allowed(a, F::MEMORY_SOFT_LIMIT_SOURCE),
+        &red,
+        &red_prov,
+    );
+    scrub_field(
         &mut r.disk.scope_path,
         is_allowed(a, F::DISK_SCOPE_PATH),
         &red,
@@ -221,8 +277,8 @@ pub fn scrub_report(report: &Report, allowlist: &[String]) -> Report {
             .collect();
     }
 
-    // Détections : contiennent des valeurs d'environnement ; liées au graphe.
-    if !is_allowed(a, F::GRAPH) {
+    // Détections : contiennent des valeurs d'environnement.
+    if !is_allowed(a, F::DETECTIONS) {
         r.detections.clear();
     } else {
         for d in &mut r.detections {
@@ -273,5 +329,229 @@ pub fn scrub_report(report: &Report, allowlist: &[String]) -> Report {
         r.envelope.probes = vec![]; // noms de sondes ok, mais sobre; garder vide évite fuite indirecte
     }
 
-    r
+    r.envelope.redaction = crate::model::RedactionState::allowlist(allowlist.to_vec());
+    RedactedReport {
+        report: r,
+        allowlist: Some(allowlist.to_vec()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::graph::Graph;
+    use crate::model::{Envelope, RedactionState, Sobriety, VisibilityBoundary};
+    use crate::model::{Field, FieldState, Level, Provenance};
+    use crate::report::{
+        field_names as F, ContextInfo, CpuInfo, DiskInfo, KernelInfo, MemoryInfo, Report,
+        SystemInfo, UptimeInfo,
+    };
+
+    fn base_report() -> Report {
+        let p = || Provenance::new("/proc/x", "lu");
+        let fs = |v: &str| Field::known(v.to_string(), Level::Lu, p());
+        let fu = |v: u64| Field::known(v, Level::Lu, p());
+        let fu32 = |v: u32| Field::known(v, Level::Lu, p());
+        Report {
+            envelope: Envelope {
+                megafetch_version: "0.1.0".into(),
+                schema_version: 1,
+                probes: vec![],
+                measurement_conditions: vec!["c".into()],
+                limitations: vec!["l".into()],
+                redaction: RedactionState::inactive(),
+            },
+            system: SystemInfo {
+                os_name: fs("N"),
+                os_version: fs("V"),
+                os_id: fs("id"),
+            },
+            kernel: KernelInfo {
+                name: fs("Linux"),
+                release: fs("6.0"),
+                version: fs("#1"),
+                architecture: fs("x86_64"),
+            },
+            cpu: CpuInfo {
+                model: fs("cpu"),
+                affinity_allowed_count: fu32(4),
+                affinity: fs("0-3"),
+            },
+            memory: MemoryInfo {
+                total_kib: fu(100),
+                available_kib: fu(50),
+                scope_limit_kib: fu(80),
+                scope_limit_source: fs("cgroup"),
+                soft_limit_kib: fu(70),
+                soft_limit_source: fs("cgroup_soft"),
+            },
+            disk: DiskInfo {
+                scope_path: fs("/"),
+                total_bytes: fu(1000),
+                free_bytes: fu(500),
+                source: fs("statvfs"),
+            },
+            uptime: UptimeInfo { seconds: fu(10) },
+            context: ContextInfo {
+                user: fs("alice"),
+                hostname: fs("h"),
+                shell: fs("/bin/sh"),
+                terminal_type: fs("xterm"),
+                tty_path: fs("/dev/pts/0"),
+            },
+            graph: Graph {
+                nodes: vec![],
+                edges: vec![],
+            },
+            detections: vec![],
+            conflicts: vec![],
+            visibility_boundary: VisibilityBoundary {
+                label: "host".into(),
+                reason: "r".into(),
+            },
+            sobriety: Sobriety {
+                collect_time_us: 1,
+                render_time_us: Some(2),
+                subprocess_count: 0,
+                rss_kib: Some(1),
+                rss_hwm_kib: Some(2),
+                binary_bytes: Some(3),
+                notes: vec!["n".into()],
+            },
+        }
+    }
+
+    #[test]
+    fn scrub_is_exhaustive_for_soft_limits() {
+        let r = base_report();
+        let allow = vec![F::ENVELOPE.to_string()]; // do not allow soft limits
+        let rr = scrub_report(&r, &allow);
+        let out = rr.report();
+        assert_eq!(out.memory.soft_limit_kib.state, FieldState::Unknown);
+        assert_eq!(out.memory.soft_limit_kib.value, None);
+        assert_eq!(out.memory.soft_limit_source.state, FieldState::Unknown);
+        assert_eq!(out.memory.soft_limit_source.value, None);
+        // control: allowed envelope kept
+        assert_eq!(out.envelope.megafetch_version, "0.1.0");
+    }
+
+    #[test]
+    fn scrub_exposes_allowlist_boundary() {
+        let r = base_report();
+        let rr = scrub_report(&r, &[F::KERNEL_RELEASE.to_string()]);
+        assert_eq!(
+            rr.allowlist(),
+            Some([F::KERNEL_RELEASE.to_string()].as_slice())
+        );
+        let full = RedactedReport::unredacted(base_report());
+        assert!(full.allowlist().is_none());
+    }
+
+    #[test]
+    fn scrub_empty_allowlist_masks_all_sensitive_fields_including_nested() {
+        let mut r = base_report();
+        // add nested sensitive structures
+        r.graph = Graph {
+            nodes: vec![crate::graph::Node {
+                id: "n1".into(),
+                kind: crate::graph::NodeKind::Host,
+                label: "SECRET_OS".into(),
+                level: Level::Lu,
+                details: vec![("k".into(), "SECRET_DETAIL".into())],
+            }],
+            edges: vec![crate::graph::Edge {
+                from: "n1".into(),
+                to: "n2".into(),
+                kind: crate::graph::EdgeKind::RunsOn,
+                level: Level::Lu,
+                provenance: Provenance::new("/secret/path", "read_secret"),
+            }],
+        };
+        r.detections = vec![crate::probe::strat::Detection {
+            name: "proot".into(),
+            level: Level::Declare,
+            indices: vec!["SECRET_INDEX".into()],
+            false_positives: vec!["SECRET_FP".into()],
+        }];
+        r.conflicts = vec![crate::model::Conflict {
+            field: "context.hostname".into(),
+            candidates: vec![crate::model::Candidate {
+                value: "SECRET_HOST".into(),
+                level: Level::Lu,
+                source: "/secret/source".into(),
+                method: "read_secret".into(),
+                freshness: "now".into(),
+                limits: vec!["SECRET_LIMIT".into()],
+            }],
+            note: "SECRET_NOTE".into(),
+        }];
+
+        let rr = scrub_report(&r, &[]); // fail-closed: nothing allowed
+        let out = rr.report();
+
+        // top-level sensitive values masked
+        assert_eq!(out.system.os_name.value, None);
+        assert_eq!(out.system.os_version.value, None);
+        assert_eq!(out.system.os_id.value, None);
+        assert_eq!(out.kernel.name.value, None);
+        assert_eq!(out.kernel.release.value, None);
+        assert_eq!(out.kernel.version.value, None);
+        assert_eq!(out.kernel.architecture.value, None);
+        assert_eq!(out.cpu.model.value, None);
+        assert_eq!(out.cpu.affinity_allowed_count.value, None);
+        assert_eq!(out.cpu.affinity.value, None);
+        assert_eq!(out.memory.total_kib.value, None);
+        assert_eq!(out.memory.available_kib.value, None);
+        assert_eq!(out.memory.scope_limit_kib.value, None);
+        assert_eq!(out.memory.scope_limit_source.value, None);
+        assert_eq!(out.memory.soft_limit_kib.value, None);
+        assert_eq!(out.memory.soft_limit_source.value, None);
+        assert_eq!(out.disk.scope_path.value, None);
+        assert_eq!(out.disk.total_bytes.value, None);
+        assert_eq!(out.disk.free_bytes.value, None);
+        assert_eq!(out.disk.source.value, None);
+        assert_eq!(out.uptime.seconds.value, None);
+        assert_eq!(out.context.user.value, None);
+        assert_eq!(out.context.hostname.value, None);
+        assert_eq!(out.context.shell.value, None);
+        assert_eq!(out.context.terminal_type.value, None);
+        assert_eq!(out.context.tty_path.value, None);
+
+        // nested structures cleared/masked
+        assert!(out.graph.nodes.is_empty());
+        assert!(out.graph.edges.is_empty());
+        assert!(out.detections.is_empty());
+        assert!(out.conflicts.is_empty());
+        assert_eq!(out.visibility_boundary.label, "[redacted]");
+        assert_eq!(out.visibility_boundary.reason, "[redacted]");
+        assert_eq!(out.sobriety.collect_time_us, 0);
+        assert_eq!(out.sobriety.render_time_us, None);
+        assert_eq!(out.sobriety.rss_kib, None);
+        assert!(out.sobriety.notes.is_empty());
+        // envelope masked
+        assert_eq!(out.envelope.megafetch_version, "[redacted]");
+        assert_eq!(out.envelope.schema_version, 0);
+        assert!(out.envelope.probes.is_empty());
+
+        // no secret strings left anywhere in debug representation
+        let dbg = format!("{:?}", out);
+        for secret in [
+            "SECRET_OS",
+            "SECRET_DETAIL",
+            "SECRET_INDEX",
+            "SECRET_FP",
+            "SECRET_HOST",
+            "SECRET_NOTE",
+            "/secret/path",
+            "read_secret",
+            "SECRET_LIMIT",
+            "alice",
+            "/bin/sh",
+            "xterm",
+            "/dev/pts/0",
+            "cgroup_soft",
+        ] {
+            assert!(!dbg.contains(secret), "secret leaked: {secret} in {dbg}");
+        }
+    }
 }
