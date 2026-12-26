@@ -15,18 +15,27 @@ les rendus JSON/terminal/AI sont stables (même entrée => même sortie de rendu
   - `megafetch_version` (string)
   - `schema_version` (number, =1)
   - `probes` (array d'objets `{name, version, state, detail}`)
-    - `state` : `"utilisée" | "partielle" | "désactivée" | "illisible"` — état observé de la sonde pendant la collecte.
-      `utilisée` = sonde réellement tentée avec une source exploitable ;
-      `partielle` = sonde tentée avec une source exploitable, mais une capacité gardée ABI est désactivée
-      (cas `procfs-kernel` lisible alors que le repli `uname(2)` est désactivé) ;
-      `désactivée` = non tentée car garde ABI (FFI Linux 64-bit aarch64/x86_64 uniquement) ;
-      `illisible` = tentée mais lecture/appel en échec (ou aucune source exploitable).
-    - `detail` : motif factuel (source lue, repli effectif, garde ABI ou erreur).
+    - `state` : `"utilisée" | "désactivée" | "illisible"` — état observé de la sonde pendant la collecte.
+      `utilisée` = sonde réellement tentée avec au moins une source exploitable (contenu non vide/valide) ;
+      `désactivée` = capacité non tentée car garde ABI (FFI Linux 64-bit aarch64/x86_64 uniquement) ;
+      `illisible` = sonde tentée mais lecture/appel en échec, contenu vide/invalide/inexploitable ou
+      absence totale de donnée exploitable. Une lecture réussie mais vide ou malformée ne suffit pas
+      à marquer `utilisée`.
+    - `detail` : motif factuel (source lue, champs exploitables, garde ABI ou erreur).
     - L'inventaire décrit les sondes du chemin de collecte avec leur état observé ;
       les replis conditionnels `uname-kernel` et `uname-hostname` n'apparaissent que
       s'ils sont tentés ou bloqués par une garde ABI. Aucune sonde n'est annoncée
-      `utilisée` sans tentative observée ; une garde ABI non activée est `désactivée`,
-      une lecture en échec est `illisible`.
+      `utilisée` sans tentative observée et source exploitable ; une garde ABI non activée
+      est `désactivée`, une lecture en échec ou inexploitable est `illisible`.
+    - `procfs-kernel` décrit uniquement la lecture procfs (`/proc/sys/kernel/*`) : une garde ABI
+      sur le repli `uname(2)` ne modifie pas son état ; le repli est suivi séparément par
+      `uname-kernel` (et `uname-hostname`) uniquement lorsqu'il est évalué.
+    - `statvfs-disk` n'apparaît pas dans l'inventaire si le préalable `getcwd` échoue : aucun appel
+      `statvfs(3)` n'est alors tenté. Quand elle est inscrite, `désactivée` signifie garde ABI sans
+      appel et `illisible` signifie appel `statvfs(3)` effectivement tenté puis en échec.
+    - `strat-detect` est `utilisée` pour une détection positive ou une détection négative observée
+      (lectures non vides réussies ou variables d'environnement pertinentes observées) ; sans
+      aucune donnée exploitable, elle est `illisible`.
   - `measurement_conditions` (array string)
   - `limitations` (array string)
   - `redaction` (objet `{active, mode, allowed_fields[]}`)

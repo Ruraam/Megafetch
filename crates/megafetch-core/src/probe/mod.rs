@@ -64,8 +64,8 @@ pub enum CallOutcome<T> {
     Failed,
 }
 
-/// Journal ordonné des sondes évaluées pendant une collecte (exécutées,
-/// désactivées par garde ABI ou illisibles).
+/// Journal ordonné des sondes évaluées pendant une collecte (exécutées avec une
+/// source exploitable, désactivées par garde ABI ou illisibles/inexploitables).
 #[derive(Debug, Default)]
 pub struct ProbeLog {
     entries: Vec<ProbeInfo>,

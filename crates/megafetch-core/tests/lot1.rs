@@ -1719,14 +1719,9 @@ fn m07_linux_inventory_reports_used_probes_and_no_unconditional_fallback() {
             "sonde {name} devrait être utilisée"
         );
     }
-    let expected_kernel = if PlatformCaps::detected().ffi_uname {
-        ProbeState::Used
-    } else {
-        ProbeState::Partial
-    };
     assert_eq!(
         probe_by_name(&report, "procfs-kernel").state,
-        expected_kernel
+        ProbeState::Used
     );
     let expected_disk = if PlatformCaps::detected().ffi_statvfs {
         ProbeState::Used
@@ -1752,10 +1747,10 @@ fn m07_linux_inventory_reports_used_probes_and_no_unconditional_fallback() {
 }
 
 #[test]
-fn m07_disabled_ffi_guards_are_explicit_and_never_used() {
+fn m07_disabled_ffi_guards_are_explicit_and_separate_from_procfs() {
     let (_root, mut ctx) = base_fixture("m07-disabled-ffi");
-    // Procfs reste lisible : la garde ABI ne doit malgré tout jamais faire
-    // annoncer procfs-kernel comme pleinement utilisée quand FFI est désactivée.
+    // Procfs reste lisible : la garde ABI sur uname ne doit pas dégrader
+    // l'état de la lecture procfs réussie ; le repli uname reste séparé.
     ctx.caps = PlatformCaps {
         ffi_statvfs: false,
         ffi_uname: false,
@@ -1767,16 +1762,15 @@ fn m07_disabled_ffi_guards_are_explicit_and_never_used() {
     assert!(disk.detail.contains("garde ABI"), "{}", disk.detail);
 
     let procfs_kernel = probe_by_name(&report, "procfs-kernel");
-    assert_eq!(procfs_kernel.state, ProbeState::Partial);
-    assert_ne!(procfs_kernel.state, ProbeState::Used);
+    assert_eq!(procfs_kernel.state, ProbeState::Used);
     assert!(
         procfs_kernel.detail.contains("lecture /proc/sys/kernel"),
         "{}",
         procfs_kernel.detail
     );
     assert!(
-        procfs_kernel.detail.contains("garde ABI"),
-        "{}",
+        !procfs_kernel.detail.contains("garde ABI"),
+        "l'état/détail procfs ne doit pas mélanger la garde ABI uname: {}",
         procfs_kernel.detail
     );
     assert!(
@@ -1814,8 +1808,8 @@ fn m07_disabled_ffi_with_unreadable_procfs_distinguishes_unreadable_and_disabled
     let procfs_kernel = probe_by_name(&report, "procfs-kernel");
     assert_eq!(procfs_kernel.state, ProbeState::Unreadable);
     assert!(
-        procfs_kernel.detail.contains("garde ABI"),
-        "{}",
+        !procfs_kernel.detail.contains("garde ABI"),
+        "l'échec procfs ne doit pas être fusionné avec la garde ABI uname: {}",
         procfs_kernel.detail
     );
 
@@ -1865,6 +1859,7 @@ fn m07_unreadable_attempted_probes_are_explicit() {
         "cpuinfo",
         "self/status",
         "meminfo",
+        "1/cgroup",
         "self/cgroup",
         "self/mountinfo",
         "uptime",
@@ -1885,9 +1880,9 @@ fn m07_unreadable_attempted_probes_are_explicit() {
         "procfs-cpu",
         "procfs-meminfo",
         "cgroup-memory-limit",
-        "statvfs-disk",
         "procfs-uptime",
         "env-context",
+        "strat-detect",
     ] {
         let probe = probe_by_name(&report, name);
         assert_eq!(
@@ -1898,10 +1893,25 @@ fn m07_unreadable_attempted_probes_are_explicit() {
         );
         assert!(!probe.detail.is_empty());
     }
-    assert_eq!(
-        probe_by_name(&report, "strat-detect").state,
-        ProbeState::Used
+    // getcwd en échec : statvfs(3) n'a jamais été tenté, la sonde ne doit pas
+    // être inscrite comme si l'appel avait été tenté puis avait échoué.
+    assert!(
+        !report
+            .envelope
+            .probes
+            .iter()
+            .any(|p| p.name == "statvfs-disk"),
+        "statvfs-disk ne doit pas être inventée sans appel: {:?}",
+        report.envelope.probes
     );
+    assert_eq!(report.disk.total_bytes.value, None);
+    assert!(report
+        .disk
+        .scope_path
+        .provenance
+        .limits
+        .iter()
+        .any(|l| l.contains("getcwd")));
 
     // Les gardes ABI restent distinguables de l'échec de lecture tenté.
     let (_root2, mut ctx2) = base_fixture("m07-unreadable-vs-disabled");
@@ -1963,6 +1973,18 @@ fn m07_uname_fallback_entries_appear_only_when_attempted() {
     let report = megafetch_core::collect::collect(&ctx);
     let procfs_kernel = probe_by_name(&report, "procfs-kernel");
     assert_eq!(procfs_kernel.state, ProbeState::Unreadable);
+    assert!(
+        procfs_kernel.detail.contains("sans valeur exploitable")
+            || procfs_kernel.detail.contains("illisible"),
+        "{}",
+        procfs_kernel.detail
+    );
+    assert!(
+        !procfs_kernel.detail.contains("repli uname")
+            && !procfs_kernel.detail.contains("garde ABI"),
+        "le détail procfs ne doit pas mélanger le repli uname: {}",
+        procfs_kernel.detail
+    );
     let expected = if PlatformCaps::detected().ffi_uname {
         ProbeState::Used
     } else {
@@ -1971,24 +1993,259 @@ fn m07_uname_fallback_entries_appear_only_when_attempted() {
     assert_eq!(probe_by_name(&report, "uname-kernel").state, expected);
     assert_eq!(probe_by_name(&report, "uname-hostname").state, expected);
     if expected == ProbeState::Used {
+        let uname_kernel = probe_by_name(&report, "uname-kernel");
         assert!(
-            procfs_kernel
-                .detail
-                .contains("repli uname(2) utilisé (voir uname-kernel)"),
+            uname_kernel.detail.contains("repli syscall:uname(2)"),
             "{}",
-            procfs_kernel.detail
+            uname_kernel.detail
         );
         assert_eq!(report.kernel.release.provenance.source, "syscall:uname");
         assert_eq!(report.context.hostname.provenance.source, "syscall:uname");
         assert!(report.kernel.release.value.is_some());
         assert!(report.context.hostname.value.is_some());
     } else {
+        let uname_kernel = probe_by_name(&report, "uname-kernel");
         assert!(
-            procfs_kernel.detail.contains("désactivé par garde ABI"),
+            uname_kernel.detail.contains("garde ABI"),
             "{}",
-            procfs_kernel.detail
+            uname_kernel.detail
         );
         assert_eq!(report.kernel.release.value, None);
         assert_eq!(report.context.hostname.value, None);
     }
+}
+
+#[test]
+fn m07_strat_negative_detection_vs_absent_data() {
+    // Lectures procfs réussies, aucune signature : détection négative observée.
+    let (_root, ctx) = base_fixture("m07-strat-negative");
+    let report = megafetch_core::collect::collect(&ctx);
+    let negative = probe_by_name(&report, "strat-detect");
+    assert_eq!(negative.state, ProbeState::Used);
+    assert!(
+        negative.detail.contains("détection négative observée"),
+        "{}",
+        negative.detail
+    );
+    assert!(
+        negative.detail.contains("lectures réussies"),
+        "{}",
+        negative.detail
+    );
+    assert!(report.detections.is_empty());
+
+    // Toutes les sources de strat-detect sont absentes/illisibles et l'env est vide :
+    // absence totale de données => illisible, jamais utilisée par défaut.
+    let (_root, mut ctx) = base_fixture("m07-strat-absent");
+    for rel in [
+        "self/maps",
+        "self/status",
+        "version",
+        "filesystems",
+        "1/cgroup",
+        "self/cgroup",
+    ] {
+        let _ = fs::remove_file(ctx.roots.proc.join(rel));
+    }
+    ctx.env = Env::from_pairs(vec![]);
+    let report = megafetch_core::collect::collect(&ctx);
+    let absent = probe_by_name(&report, "strat-detect");
+    assert_eq!(absent.state, ProbeState::Unreadable);
+    assert!(
+        absent.detail.contains("absence totale de données"),
+        "{}",
+        absent.detail
+    );
+    assert!(report.detections.is_empty());
+
+    // Fichiers lisibles mais vides : aucune donnée exploitable non plus.
+    let (_root, mut ctx) = base_fixture("m07-strat-empty");
+    for rel in [
+        "self/maps",
+        "self/status",
+        "version",
+        "filesystems",
+        "1/cgroup",
+        "self/cgroup",
+    ] {
+        write(&ctx.roots.proc.join(rel), "\n");
+    }
+    ctx.env = Env::from_pairs(vec![]);
+    let report = megafetch_core::collect::collect(&ctx);
+    let empty = probe_by_name(&report, "strat-detect");
+    assert_eq!(empty.state, ProbeState::Unreadable);
+    assert!(
+        empty.detail.contains("lectures vides") || empty.detail.contains("absence totale"),
+        "{}",
+        empty.detail
+    );
+}
+
+#[test]
+fn m07_readable_but_inexploitable_os_release_is_not_used() {
+    for (label, content) in [
+        ("vide", ""),
+        (
+            "malforme",
+            "THIS IS NOT KV\n=broken\nNOEQUALS\nNAME=\"unterminated\n",
+        ),
+        ("sans_champ_utile", "HOME_URL=https://example.invalid\n"),
+        ("blanc_seul", "PRETTY_NAME=\"   \"\nID=\"\"\n"),
+    ] {
+        let (_root, ctx) = base_fixture(&format!("m07-osr-{label}"));
+        write(&ctx.roots.etc.join("os-release"), content);
+        let report = megafetch_core::collect::collect(&ctx);
+        let probe = probe_by_name(&report, "os-release");
+        assert_eq!(
+            probe.state,
+            ProbeState::Unreadable,
+            "{label}: lecture lisible mais inexploitable ne doit pas être utilisée: {}",
+            probe.detail
+        );
+        assert!(
+            probe.detail.contains("sans champ exploitable"),
+            "{label}: {}",
+            probe.detail
+        );
+        assert!(report.system.os_name.value.is_none());
+        assert!(report.system.os_version.value.is_none());
+        assert!(report.system.os_id.value.is_none());
+    }
+
+    // Un champ vide n'empêche pas un autre champ valide de rendre la source exploitable.
+    let (_root, ctx) = base_fixture("m07-osr-empty-pretty");
+    write(
+        &ctx.roots.etc.join("os-release"),
+        "PRETTY_NAME=\"\"\nNAME=TestOS\n",
+    );
+    let report = megafetch_core::collect::collect(&ctx);
+    assert_eq!(probe_by_name(&report, "os-release").state, ProbeState::Used);
+    assert_eq!(report.system.os_name.value.as_deref(), Some("TestOS"));
+}
+
+#[test]
+fn m07_readable_meminfo_without_valid_field_is_not_used() {
+    for (label, content) in [
+        ("vide", ""),
+        (
+            "malforme",
+            "MemTotal: not_a_number\nMemAvailable: \n\x00garbage\n",
+        ),
+        ("mauvaise_unite", "MemTotal: 8 MB\nMemAvailable: 4 MB\n"),
+    ] {
+        let (_root, ctx) = base_fixture(&format!("m07-meminfo-{label}"));
+        write(&ctx.roots.proc.join("meminfo"), content);
+        let report = megafetch_core::collect::collect(&ctx);
+        let probe = probe_by_name(&report, "procfs-meminfo");
+        assert_eq!(
+            probe.state,
+            ProbeState::Unreadable,
+            "{label}: {}",
+            probe.detail
+        );
+        assert!(
+            probe.detail.contains("aucun champ valide"),
+            "{label}: {}",
+            probe.detail
+        );
+        assert!(report.memory.total_kib.value.is_none());
+        assert!(report.memory.available_kib.value.is_none());
+    }
+}
+
+#[test]
+fn m07_readable_empty_procfs_kernel_is_not_used() {
+    for (label, content) in [("vide", ""), ("blanc", " \n\t\n")] {
+        let (_root, ctx) = base_fixture(&format!("m07-kernel-{label}"));
+        for rel in [
+            "sys/kernel/ostype",
+            "sys/kernel/osrelease",
+            "sys/kernel/version",
+        ] {
+            write(&ctx.roots.proc.join(rel), content);
+        }
+        let report = megafetch_core::collect::collect(&ctx);
+        let probe = probe_by_name(&report, "procfs-kernel");
+        assert_eq!(
+            probe.state,
+            ProbeState::Unreadable,
+            "{label}: {}",
+            probe.detail
+        );
+        assert!(
+            probe.detail.contains("sans valeur exploitable"),
+            "{label}: {}",
+            probe.detail
+        );
+        assert!(report.kernel.name.value.is_none());
+        assert!(report.kernel.release.value.is_none());
+        assert!(report.kernel.version.value.is_none());
+        assert!(
+            !report
+                .envelope
+                .probes
+                .iter()
+                .any(|p| p.name == "uname-kernel"),
+            "lecture vide sans erreur: aucun repli uname tenté"
+        );
+    }
+}
+
+#[test]
+fn m07_readable_cpu_without_exploitable_info_is_not_used() {
+    for (label, cpuinfo) in [
+        ("vide", ""),
+        ("malforme", "garbage\nprocessor\nmodel name\t: \n"),
+    ] {
+        let (_root, ctx) = base_fixture(&format!("m07-cpu-{label}"));
+        write(&ctx.roots.proc.join("cpuinfo"), cpuinfo);
+        write(
+            &ctx.roots.proc.join("self/status"),
+            "Name:\tmegafetch\nUid:\t1000\t1000\t1000\t1000\nPPid:\t1\nTracerPid:\t0\n",
+        );
+        let report = megafetch_core::collect::collect(&ctx);
+        let probe = probe_by_name(&report, "procfs-cpu");
+        assert_eq!(
+            probe.state,
+            ProbeState::Unreadable,
+            "{label}: {}",
+            probe.detail
+        );
+        assert!(
+            probe.detail.contains("sans information exploitable"),
+            "{label}: {}",
+            probe.detail
+        );
+        assert!(report.cpu.model.value.is_none());
+        assert!(report.cpu.affinity.value.is_none());
+        assert!(report.cpu.affinity_allowed_count.value.is_none());
+    }
+}
+
+#[test]
+fn m07_statvfs_missing_cwd_does_not_invent_attempt() {
+    let (_root, mut ctx) = base_fixture("m07-statvfs-cwd-error");
+    ctx.cwd = PathBuf::new();
+    ctx.cwd_error = Some("getcwd a échoué: test M-07".into());
+    ctx.caps.ffi_statvfs = true;
+    let report = megafetch_core::collect::collect(&ctx);
+    assert!(
+        !report
+            .envelope
+            .probes
+            .iter()
+            .any(|p| p.name == "statvfs-disk"),
+        "aucun appel statvfs tenté sans cwd: {:?}",
+        report.envelope.probes
+    );
+    assert!(report.disk.total_bytes.value.is_none());
+    assert!(report.disk.free_bytes.value.is_none());
+    assert!(report.disk.source.value.is_none());
+    assert!(report
+        .disk
+        .scope_path
+        .provenance
+        .limits
+        .iter()
+        .any(|l| l.contains("getcwd")));
 }

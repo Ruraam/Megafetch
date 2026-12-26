@@ -61,6 +61,12 @@ pub fn collect(ctx: &Context, probes: &mut ProbeLog) -> CpuResult {
         .ok()
         .and_then(|s| parse_status_field(&s.text, "Cpus_allowed_list"));
     let affinity_count = affinity_list.as_ref().and_then(|s| count_cpuset(s));
+    // Lecture réussie != source exploitable : une source ne compte que si elle
+    // fournit effectivement une information CPU (modèle/compteur ou affinité).
+    let cpuinfo_exploitable = cpuinfo.as_ref().ok().is_some_and(|rt| {
+        parse_cpu_model(&rt.text).is_some() || count_cpuinfo_processors(&rt.text).is_some()
+    });
+    let status_exploitable = affinity_count.is_some();
 
     let (mut affinity_allowed_count, mut conflicts) = resolve_cores(
         cpuinfo_count,
@@ -119,28 +125,44 @@ pub fn collect(ctx: &Context, probes: &mut ProbeLog) -> CpuResult {
     let _ = &mut conflicts;
 
     // Inventaire : la sonde procfs-cpu a réellement tenté /proc/cpuinfo et
-    // /proc/self/status ; elle n'est « utilisée » que si au moins une lecture
-    // a abouti, sinon elle est explicitement « illisible ».
-    let cpuinfo_ok = cpuinfo.as_ref().is_ok();
-    let status_ok = status.as_ref().is_ok();
+    // /proc/self/status ; elle n'est « utilisée » que si au moins une source
+    // a fourni une information exploitable, sinon elle est « illisible ».
     let mut cpu_detail_parts = Vec::new();
     match &cpuinfo {
-        Ok(rt) => cpu_detail_parts.push(format!(
-            "{} lu{}",
-            cpuinfo_path.display(),
-            if rt.truncated { " (tronqué)" } else { "" }
-        )),
+        Ok(rt) => {
+            let suffix = if rt.truncated { " (tronqué)" } else { "" };
+            if cpuinfo_exploitable {
+                cpu_detail_parts.push(format!(
+                    "{} lu{suffix} (information exploitable)",
+                    cpuinfo_path.display()
+                ));
+            } else {
+                cpu_detail_parts.push(format!(
+                    "{} lu{suffix} mais sans information exploitable",
+                    cpuinfo_path.display()
+                ));
+            }
+        }
         Err(e) => cpu_detail_parts.push(format!("{} illisible: {e}", cpuinfo_path.display())),
     }
     match &status {
-        Ok(rt) => cpu_detail_parts.push(format!(
-            "{} lu{}",
-            status_path.display(),
-            if rt.truncated { " (tronqué)" } else { "" }
-        )),
+        Ok(rt) => {
+            let suffix = if rt.truncated { " (tronqué)" } else { "" };
+            if status_exploitable {
+                cpu_detail_parts.push(format!(
+                    "{} lu{suffix} (information exploitable)",
+                    status_path.display()
+                ));
+            } else {
+                cpu_detail_parts.push(format!(
+                    "{} lu{suffix} mais sans information exploitable",
+                    status_path.display()
+                ));
+            }
+        }
         Err(e) => cpu_detail_parts.push(format!("{} illisible: {e}", status_path.display())),
     }
-    let cpu_probe_state = if cpuinfo_ok || status_ok {
+    let cpu_probe_state = if cpuinfo_exploitable || status_exploitable {
         ProbeState::Used
     } else {
         ProbeState::Unreadable

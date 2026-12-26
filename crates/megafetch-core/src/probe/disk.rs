@@ -8,12 +8,11 @@ use std::os::unix::ffi::OsStrExt;
 
 pub fn collect(ctx: &Context, probes: &mut ProbeLog) -> DiskInfo {
     // cwd en échec = INCONNU motivé, jamais "/" en LU.
+    // Contrat statvfs-disk : le préalable cwd est résolu avant toute évaluation
+    // de statvfs(3). Si getcwd échoue, aucun appel statvfs n'est tenté et la
+    // sonde statvfs-disk n'est pas inscrite dans l'inventaire (ne pas inventer
+    // une tentative qui n'a pas eu lieu).
     if let Some(err) = &ctx.cwd_error {
-        probes.record(
-            PROBE_STATVFS_DISK,
-            ProbeState::Unreadable,
-            format!("non tentée: getcwd illisible ({err})"),
-        );
         let p = Provenance::new("syscall:getcwd", "répertoire courant du processus")
             .with_limit(err.clone());
         return DiskInfo {

@@ -88,21 +88,28 @@ pub fn collect(ctx: &Context, probes: &mut ProbeLog) -> MemoryInfo {
         }
     };
 
-    let meminfo_state = if meminfo.is_ok() {
-        ProbeState::Used
-    } else {
-        ProbeState::Unreadable
+    let meminfo_exploitable = total.is_some() || available.is_some();
+    let meminfo_state = match &meminfo {
+        Ok(_) if meminfo_exploitable => ProbeState::Used,
+        _ => ProbeState::Unreadable,
     };
     let meminfo_detail = match &meminfo {
-        Ok(_) => {
+        Ok(_) if meminfo_exploitable => {
             let mut detail = format!("{} lu", meminfo_path.display());
             if meminfo_truncated {
                 detail.push_str(" (tronqué)");
             }
-            if memfree_fallback {
-                detail.push_str("; MemAvailable absent, repli sur MemFree");
+            if memfree_fallback && available.is_some() {
+                detail.push_str("; MemAvailable absent ou invalide, repli sur MemFree");
             }
             detail
+        }
+        Ok(_) => {
+            let suffix = if meminfo_truncated { " (tronqué)" } else { "" };
+            format!(
+                "{} lu{suffix} mais aucun champ valide (MemTotal/MemAvailable/MemFree attendus au format <entier> kB)",
+                meminfo_path.display()
+            )
         }
         Err(_) => format!(
             "{} illisible: {}",

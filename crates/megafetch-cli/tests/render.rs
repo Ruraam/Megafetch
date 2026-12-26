@@ -602,9 +602,13 @@ fn m07_json_envelope_probes_emit_state_and_detail() {
     );
     assert!(
         json.contains(
-            "\"name\":\"procfs-kernel\",\"version\":\"1\",\"state\":\"partielle\",\"detail\":"
+            "\"name\":\"procfs-kernel\",\"version\":\"1\",\"state\":\"utilisée\",\"detail\":"
         ),
-        "procfs-kernel partielle absent (FFI désactivée): {json}"
+        "procfs-kernel utilisée absente: {json}"
+    );
+    assert!(
+        !json.contains("\"state\":\"partielle\""),
+        "l'état partielle ne doit plus être émis: {json}"
     );
     assert!(json.contains("\"state\":\"utilisée\""), "{json}");
 

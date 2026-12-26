@@ -19,6 +19,34 @@ pub struct StratResult {
     pub limitations: Vec<String>,
 }
 
+#[derive(Debug, Default)]
+struct StratTrace {
+    reads_ok: Vec<String>,
+    reads_empty: Vec<String>,
+    reads_err: Vec<String>,
+}
+
+impl StratTrace {
+    fn read(&mut self, path: &std::path::Path) -> Option<String> {
+        match read_to_string(path) {
+            Ok(text) => {
+                let path_str = path.to_string_lossy().into_owned();
+                if text.trim().is_empty() {
+                    self.reads_empty.push(path_str);
+                } else {
+                    self.reads_ok.push(path_str);
+                }
+                Some(text)
+            }
+            Err(e) => {
+                self.reads_err
+                    .push(format!("{}: {e}", path.to_string_lossy()));
+                None
+            }
+        }
+    }
+}
+
 pub fn collect(
     ctx: &Context,
     kernel: &KernelInfo,
@@ -27,12 +55,13 @@ pub fn collect(
 ) -> StratResult {
     let mut detections: Vec<Detection> = Vec::new();
     let mut limitations: Vec<String> = Vec::new();
+    let mut trace = StratTrace::default();
 
     // Détections indépendantes : aucune élection par priorité exclusive.
     let termux = detect_termux(ctx);
-    let proot = detect_proot(ctx);
-    let uml = detect_uml(ctx);
-    let container = detect_container(ctx);
+    let proot = detect_proot(ctx, &mut trace);
+    let uml = detect_uml(ctx, &mut trace);
+    let container = detect_container(ctx, &mut trace);
     let ssh = detect_ssh(ctx);
     let ci = detect_ci(ctx);
     for d in [&termux, &proot, &uml, &container, &ssh, &ci]
@@ -351,12 +380,75 @@ pub fn collect(
         .iter()
         .map(|d| format!("{}[{}]", d.name, d.level.as_str()))
         .collect();
-    let strat_detail = if detection_names.is_empty() {
-        "détections retenues: aucune".to_string()
+    const STRAT_ENV_KEYS: &[&str] = &[
+        "PREFIX",
+        "TERMUX_VERSION",
+        "PROOT_TMP_DIR",
+        "PROOT_LOADER",
+        "PROOT_LOADER_32",
+        "PROOT_NO_SECCOMP",
+        "container",
+        "SSH_CONNECTION",
+        "SSH_CLIENT",
+        "SSH_TTY",
+        "CI",
+        "GITHUB_ACTIONS",
+        "GITLAB_CI",
+        "BUILDKITE",
+        "JENKINS_URL",
+        "CIRCLECI",
+    ];
+    let env_observed: Vec<&str> = STRAT_ENV_KEYS
+        .iter()
+        .copied()
+        .filter(|k| ctx.env.get(k).is_some())
+        .collect();
+    let mut observed = Vec::new();
+    if !trace.reads_ok.is_empty() {
+        observed.push(format!("lectures réussies: {}", trace.reads_ok.join(", ")));
+    }
+    if !trace.reads_empty.is_empty() {
+        observed.push(format!("lectures vides: {}", trace.reads_empty.join(", ")));
+    }
+    if !env_observed.is_empty() {
+        observed.push(format!(
+            "variables env pertinentes observées: {}",
+            env_observed.join(",")
+        ));
+    }
+    let (probe_state, strat_detail) = if !detection_names.is_empty() {
+        let mut d = format!("détections retenues: {}", detection_names.join(", "));
+        if !observed.is_empty() {
+            d.push_str("; ");
+            d.push_str(&observed.join("; "));
+        }
+        (ProbeState::Used, d)
+    } else if !trace.reads_ok.is_empty() || !env_observed.is_empty() {
+        let mut d = String::from("détection négative observée: aucune détection");
+        if !observed.is_empty() {
+            d.push_str("; ");
+            d.push_str(&observed.join("; "));
+        }
+        (ProbeState::Used, d)
     } else {
-        format!("détections retenues: {}", detection_names.join(", "))
+        let mut d = String::from(
+            "absence totale de données: aucune lecture non vide réussie ni variable env pertinente observée",
+        );
+        if !trace.reads_empty.is_empty() {
+            d.push_str(&format!(
+                "; lectures vides: {}",
+                trace.reads_empty.join(", ")
+            ));
+        }
+        if !trace.reads_err.is_empty() {
+            d.push_str(&format!(
+                "; lectures en échec: {}",
+                trace.reads_err.join("; ")
+            ));
+        }
+        (ProbeState::Unreadable, d)
     };
-    probes.record(PROBE_STRAT_DETECT, ProbeState::Used, strat_detail);
+    probes.record(PROBE_STRAT_DETECT, probe_state, strat_detail);
 
     StratResult {
         graph,
@@ -467,7 +559,7 @@ fn detect_termux(ctx: &Context) -> Option<Detection> {
     })
 }
 
-fn detect_proot(ctx: &Context) -> Option<Detection> {
+fn detect_proot(ctx: &Context, trace: &mut StratTrace) -> Option<Detection> {
     let mut indices = Vec::new();
     for k in [
         "PROOT_TMP_DIR",
@@ -481,7 +573,7 @@ fn detect_proot(ctx: &Context) -> Option<Detection> {
     }
     // Détection ciblée dans maps : libproot, /.proot, loader proot (pas de sous-chaîne libre).
     let mut maps_evidence = false;
-    if let Ok(maps) = read_to_string(&ctx.roots.proc.join("self/maps")) {
+    if let Some(maps) = trace.read(&ctx.roots.proc.join("self/maps")) {
         for line in maps.lines() {
             let hit = line.contains("libproot")
                 || line.contains("/.proot")
@@ -504,8 +596,8 @@ fn detect_proot(ctx: &Context) -> Option<Detection> {
         }
     }
     // TracerPid seul = faible, jamais une preuve PRoot.
-    let tracer = read_to_string(&ctx.roots.proc.join("self/status"))
-        .ok()
+    let tracer = trace
+        .read(&ctx.roots.proc.join("self/status"))
         .and_then(|s| {
             s.lines().find_map(|line| {
                 line.strip_prefix("TracerPid:")
@@ -530,17 +622,17 @@ fn detect_proot(ctx: &Context) -> Option<Detection> {
     })
 }
 
-fn detect_uml(ctx: &Context) -> Option<Detection> {
+fn detect_uml(ctx: &Context, trace: &mut StratTrace) -> Option<Detection> {
     let mut indices = Vec::new();
     let mut strong = false;
     // Signatures précises : pas de contains("uml") libre.
-    if let Ok(ver) = read_to_string(&ctx.roots.proc.join("version")) {
+    if let Some(ver) = trace.read(&ctx.roots.proc.join("version")) {
         if ver.contains("User Mode Linux") {
             indices.push("/proc/version contient 'User Mode Linux'".into());
             strong = true;
         }
     }
-    if let Ok(filesystems) = read_to_string(&ctx.roots.proc.join("filesystems")) {
+    if let Some(filesystems) = trace.read(&ctx.roots.proc.join("filesystems")) {
         if filesystems
             .lines()
             .any(|l| l.trim() == "nodev\thostfs" || l.trim() == "hostfs")
@@ -569,7 +661,7 @@ fn detect_uml(ctx: &Context) -> Option<Detection> {
     })
 }
 
-fn detect_container(ctx: &Context) -> Option<Detection> {
+fn detect_container(ctx: &Context, trace: &mut StratTrace) -> Option<Detection> {
     let mut indices = Vec::new();
     if path_exists(&ctx.roots.root.join(".dockerenv")) {
         indices.push("/.dockerenv présent".into());
@@ -577,7 +669,7 @@ fn detect_container(ctx: &Context) -> Option<Detection> {
     if path_exists(&ctx.roots.run.join(".containerenv")) {
         indices.push("/run/.containerenv présent".into());
     }
-    if let Ok(cg) = read_to_string(&ctx.roots.proc.join("1/cgroup")) {
+    if let Some(cg) = trace.read(&ctx.roots.proc.join("1/cgroup")) {
         let l = cg.to_lowercase();
         for marker in ["docker", "containerd", "kubepods", "lxc", "cri-o", "podman"] {
             if l.contains(marker) {
@@ -586,7 +678,7 @@ fn detect_container(ctx: &Context) -> Option<Detection> {
             }
         }
     }
-    if let Ok(cg) = read_to_string(&ctx.roots.proc.join("self/cgroup")) {
+    if let Some(cg) = trace.read(&ctx.roots.proc.join("self/cgroup")) {
         let l = cg.to_lowercase();
         for marker in ["docker", "containerd", "kubepods", "lxc", "cri-o"] {
             if l.contains(marker) {

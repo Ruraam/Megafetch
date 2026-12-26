@@ -178,16 +178,14 @@ pub struct Envelope {
 }
 
 /// État d'une sonde dans l'enveloppe :
-/// - `Used` : réellement tentée avec au moins une source exploitable/exécutée ;
-/// - `Partial` : tentée avec au moins une source exploitable, mais une capacité
-///   gardée ABI de la sonde est désactivée (ex. procfs noyau lisible alors que
-///   le repli `uname(2)` est désactivé) ;
+/// - `Used` : réellement tentée avec au moins une source exploitable (contenu
+///   valide et non vide pour une lecture, ou résultat positif/négatif observé) ;
 /// - `Disabled` : non tentée car désactivée par une garde ABI ;
-/// - `Unreadable` : tentée mais lecture/appel en échec ou aucune source exploitable.
+/// - `Unreadable` : tentée mais lecture/appel en échec, contenu vide/invalide,
+///   ou absence totale de donnée exploitable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProbeState {
     Used,
-    Partial,
     Disabled,
     Unreadable,
 }
@@ -196,7 +194,6 @@ impl ProbeState {
     pub fn as_str(self) -> &'static str {
         match self {
             ProbeState::Used => "utilisée",
-            ProbeState::Partial => "partielle",
             ProbeState::Disabled => "désactivée",
             ProbeState::Unreadable => "illisible",
         }

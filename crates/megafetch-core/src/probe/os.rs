@@ -11,7 +11,7 @@ pub fn collect_system(ctx: &Context, probes: &mut ProbeLog) -> SystemInfo {
     // Source réelle : /etc/os-release, puis /usr/lib/os-release (provenance exacte du fichier lu).
     let etc_path = ctx.roots.etc.join("os-release");
     let usr_path = ctx.roots.root.join("usr/lib/os-release");
-    let (content, os_release_path, probe_detail) = match read_to_string_meta(&etc_path) {
+    let (content, os_release_path, read_detail) = match read_to_string_meta(&etc_path) {
         Ok(r) => (
             Ok(r),
             etc_path.clone(),
@@ -38,28 +38,20 @@ pub fn collect_system(ctx: &Context, probes: &mut ProbeLog) -> SystemInfo {
             ),
         },
     };
-    let probe_state = if content.is_ok() {
-        ProbeState::Used
-    } else {
-        ProbeState::Unreadable
-    };
-    probes.record(PROBE_OS_RELEASE, probe_state, probe_detail);
     match content {
         Ok(rt) => {
-            let text = &rt.text;
-            let map = parse_os_release(text);
+            let map = parse_os_release(&rt.text);
             let source = os_release_path.to_string_lossy().into_owned();
             let trunc = rt.truncated;
-            let name = map
-                .get("PRETTY_NAME")
-                .cloned()
-                .or_else(|| map.get("NAME").cloned());
-            let version = map
-                .get("VERSION_ID")
-                .cloned()
-                .or_else(|| map.get("VERSION").cloned());
-            let id = map.get("ID").cloned();
-            SystemInfo {
+            let choose = |keys: &[&str]| {
+                keys.iter()
+                    .find_map(|k| map.get(*k).filter(|v| !v.trim().is_empty()).cloned())
+            };
+            let name = choose(&["PRETTY_NAME", "NAME"]);
+            let version = choose(&["VERSION_ID", "VERSION"]);
+            let id = choose(&["ID"]);
+            let exploitable = name.is_some() || version.is_some() || id.is_some();
+            let info = SystemInfo {
                 os_name: field_from_option(
                     name,
                     &source,
@@ -73,9 +65,24 @@ pub fn collect_system(ctx: &Context, probes: &mut ProbeLog) -> SystemInfo {
                     trunc,
                 ),
                 os_id: field_from_option(id, &source, "lecture os-release ID", trunc),
+            };
+            let mut detail = read_detail;
+            if trunc {
+                detail.push_str(" (tronqué)");
             }
+            if exploitable {
+                detail.push_str("; au moins un champ exploitable observé");
+                probes.record(PROBE_OS_RELEASE, ProbeState::Used, detail);
+            } else {
+                detail.push_str(
+                    "; contenu vide ou sans champ exploitable (PRETTY_NAME/NAME, VERSION_ID/VERSION, ID)",
+                );
+                probes.record(PROBE_OS_RELEASE, ProbeState::Unreadable, detail);
+            }
+            info
         }
         Err(e) => {
+            probes.record(PROBE_OS_RELEASE, ProbeState::Unreadable, read_detail);
             let p = Provenance::new(
                 os_release_path.to_string_lossy().into_owned(),
                 "lecture os-release",
@@ -109,6 +116,12 @@ pub fn collect_kernel(ctx: &Context, probes: &mut ProbeLog) -> KernelInfo {
         Some(CallOutcome::Value(u)) => Some(u),
         _ => None,
     };
+    let ostype_usable = matches!(&ostype, Ok(rt) if !rt.text.trim().is_empty());
+    let osrelease_usable = matches!(&osrelease, Ok(rt) if !rt.text.trim().is_empty());
+    let version_usable = matches!(&version, Ok(rt) if !rt.text.trim().is_empty());
+    let ostype_empty = matches!(&ostype, Ok(rt) if rt.text.trim().is_empty());
+    let osrelease_empty = matches!(&osrelease, Ok(rt) if rt.text.trim().is_empty());
+    let version_empty = matches!(&version, Ok(rt) if rt.text.trim().is_empty());
 
     let name = text_field(
         &proc.join("sys/kernel/ostype"),
@@ -129,53 +142,57 @@ pub fn collect_kernel(ctx: &Context, probes: &mut ProbeLog) -> KernelInfo {
     let arch = detect_arch(ctx, uname_data.and_then(|u| u.machine.clone()));
 
     let mut procfs_ok = Vec::new();
+    let mut procfs_empty = Vec::new();
     let mut procfs_err = Vec::new();
-    for (label, err) in [
-        ("ostype", &ostype_err),
-        ("osrelease", &osrelease_err),
-        ("version", &version_err),
+    for (label, usable, is_empty, err) in [
+        ("ostype", ostype_usable, ostype_empty, &ostype_err),
+        (
+            "osrelease",
+            osrelease_usable,
+            osrelease_empty,
+            &osrelease_err,
+        ),
+        ("version", version_usable, version_empty, &version_err),
     ] {
-        match err {
-            Some(e) => procfs_err.push(format!("{label}: {e}")),
-            None => procfs_ok.push(label),
+        if usable {
+            procfs_ok.push(label);
+        } else if let Some(e) = err {
+            procfs_err.push(format!("{label}: {e}"));
+        } else if is_empty {
+            procfs_empty.push(label);
         }
     }
-    let procfs_read_some = !procfs_ok.is_empty();
-    let procfs_state = if !procfs_read_some {
+    // État de la sonde procfs-kernel = état de la seule lecture procfs.
+    // Le repli uname(2) est suivi séparément (uname-kernel) : une garde ABI
+    // sur uname ne modifie jamais l'état d'une lecture procfs réussie.
+    let procfs_state = if procfs_ok.is_empty() {
         ProbeState::Unreadable
-    } else if !ctx.caps.ffi_uname {
-        // Ne jamais annoncer la sonde pleinement utilisée quand le repli ABI
-        // uname(2) est désactivé sur la plateforme, même si procfs a répondu.
-        ProbeState::Partial
     } else {
         ProbeState::Used
     };
-    let fallback_note = match &uname_fb {
-        Some(CallOutcome::Value(_)) => "repli uname(2) utilisé (voir uname-kernel)".to_string(),
-        Some(CallOutcome::Disabled) => "repli uname(2) désactivé par garde ABI".to_string(),
-        Some(CallOutcome::Failed) => "repli uname(2) tenté mais en échec".to_string(),
-        None if !ctx.caps.ffi_uname => {
-            "repli uname(2) non tenté: désactivé par garde ABI".to_string()
-        }
-        None => String::new(),
-    };
     let mut detail_parts = Vec::new();
-    if !procfs_read_some {
-        detail_parts.push(format!(
-            "lecture /proc/sys/kernel impossible ({})",
-            procfs_err.join("; ")
-        ));
-    } else {
-        let mut read_detail = format!("lecture /proc/sys/kernel {}", procfs_ok.join(","));
-        if !procfs_err.is_empty() {
-            read_detail.push_str(&format!("; échecs: {}", procfs_err.join("; ")));
+    if procfs_ok.is_empty() {
+        let mut d = String::from("lecture /proc/sys/kernel sans valeur exploitable");
+        if !procfs_empty.is_empty() {
+            d.push_str(&format!(" (vide(s): {})", procfs_empty.join(",")));
         }
-        detail_parts.push(read_detail);
+        if !procfs_err.is_empty() {
+            d.push_str(&format!(" (échec(s): {})", procfs_err.join("; ")));
+        }
+        detail_parts.push(d);
+    } else {
+        let mut d = format!("lecture /proc/sys/kernel {}", procfs_ok.join(","));
+        if !procfs_empty.is_empty() {
+            d.push_str(&format!(
+                "; vide(s)/non exploitable(s): {}",
+                procfs_empty.join(",")
+            ));
+        }
+        if !procfs_err.is_empty() {
+            d.push_str(&format!("; échecs: {}", procfs_err.join("; ")));
+        }
+        detail_parts.push(d);
     }
-    if !fallback_note.is_empty() {
-        detail_parts.push(fallback_note);
-    }
-    detail_parts.push(format!("architecture: {}", arch.provenance.source));
     let procfs_detail = detail_parts.join("; ");
     probes.record(PROBE_PROCFS_KERNEL, procfs_state, procfs_detail);
     if let Some(outcome) = uname_fb {
@@ -214,18 +231,46 @@ fn text_field(
 ) -> Field<String> {
     match res {
         Ok(rt) => {
-            let mut p = Provenance::new(proc_path.to_string_lossy().into_owned(), "lecture procfs");
-            if rt.truncated {
-                p = p.with_limit(crate::probe::truncation_limit());
+            let text = rt
+                .text
+                .trim_end_matches('\n')
+                .trim_end_matches('\r')
+                .trim()
+                .to_string();
+            if !text.is_empty() {
+                let mut p =
+                    Provenance::new(proc_path.to_string_lossy().into_owned(), "lecture procfs");
+                if rt.truncated {
+                    p = p.with_limit(crate::probe::truncation_limit());
+                }
+                Field::known(text, crate::model::Level::Lu, p)
+            } else {
+                let reason = "fichier vide ou sans valeur exploitable";
+                match uname_val {
+                    Some(v) => {
+                        let mut p = Provenance::new(
+                            "syscall:uname",
+                            "appel système uname(2) (repli procfs vide)",
+                        )
+                        .with_limit(format!("procfs vide: {} ({reason})", proc_path.display()));
+                        if rt.truncated {
+                            p = p.with_limit(crate::probe::truncation_limit());
+                        }
+                        Field::known(v, crate::model::Level::Lu, p)
+                    }
+                    None => {
+                        let mut p = Provenance::new(
+                            proc_path.to_string_lossy().into_owned(),
+                            "lecture procfs",
+                        )
+                        .with_limit(reason);
+                        if rt.truncated {
+                            p = p.with_limit(crate::probe::truncation_limit());
+                        }
+                        Field::unknown(p)
+                    }
+                }
             }
-            Field::known(
-                rt.text
-                    .trim_end_matches('\n')
-                    .trim_end_matches('\r')
-                    .to_string(),
-                crate::model::Level::Lu,
-                p,
-            )
         }
         Err(e) => match uname_val {
             Some(v) => Field::known(
@@ -336,7 +381,7 @@ fn field_from_option(
     truncated: bool,
 ) -> Field<String> {
     match val {
-        Some(v) if !v.is_empty() => {
+        Some(v) if !v.trim().is_empty() => {
             let mut p = Provenance::new(source, method);
             if truncated {
                 p = p.with_limit(crate::probe::truncation_limit());
