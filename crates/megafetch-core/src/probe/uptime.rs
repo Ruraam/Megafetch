@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use crate::model::{Field, Level, Provenance};
-use crate::probe::{read_to_string_meta, truncation_limit, Context};
+use crate::model::{Field, Level, ProbeState, Provenance};
+use crate::probe::{read_to_string_meta, truncation_limit, Context, ProbeLog, PROBE_PROCFS_UPTIME};
 use crate::report::UptimeInfo;
 
-pub fn collect(ctx: &Context) -> UptimeInfo {
+pub fn collect(ctx: &Context, probes: &mut ProbeLog) -> UptimeInfo {
     let path = ctx.roots.proc.join("uptime");
-    match read_to_string_meta(&path) {
+    let (info, state, detail) = match read_to_string_meta(&path) {
         Ok(rt) => {
             let first = rt.text.split_whitespace().next().unwrap_or("");
+            let suffix = if rt.truncated { " (tronqué)" } else { "" };
             match parse_uptime_seconds(first) {
                 Some(secs) => {
                     let mut p = Provenance::new(
@@ -18,9 +19,13 @@ pub fn collect(ctx: &Context) -> UptimeInfo {
                     if rt.truncated {
                         p = p.with_limit(truncation_limit());
                     }
-                    UptimeInfo {
-                        seconds: Field::known(secs, Level::Lu, p),
-                    }
+                    (
+                        UptimeInfo {
+                            seconds: Field::known(secs, Level::Lu, p),
+                        },
+                        ProbeState::Used,
+                        format!("{} lu{suffix}; {secs} s", path.display()),
+                    )
                 }
                 None => {
                     let mut p = Provenance::new(path.to_string_lossy(), "lecture /proc/uptime")
@@ -30,18 +35,32 @@ pub fn collect(ctx: &Context) -> UptimeInfo {
                     if rt.truncated {
                         p = p.with_limit(truncation_limit());
                     }
-                    UptimeInfo {
-                        seconds: Field::unknown(p),
-                    }
+                    (
+                        UptimeInfo {
+                            seconds: Field::unknown(p),
+                        },
+                        ProbeState::Unreadable,
+                        format!(
+                            "{} lu{suffix}; format inattendu du premier champ",
+                            path.display()
+                        ),
+                    )
                 }
             }
         }
-        Err(e) => UptimeInfo {
-            seconds: Field::unknown(
-                Provenance::new(path.to_string_lossy(), "lecture /proc/uptime").with_limit(e),
-            ),
-        },
-    }
+        Err(e) => (
+            UptimeInfo {
+                seconds: Field::unknown(
+                    Provenance::new(path.to_string_lossy(), "lecture /proc/uptime")
+                        .with_limit(e.clone()),
+                ),
+            },
+            ProbeState::Unreadable,
+            format!("{} illisible: {e}", path.display()),
+        ),
+    };
+    probes.record(PROBE_PROCFS_UPTIME, state, detail);
+    info
 }
 
 /// Parse la partie entière décimale du premier champ de `/proc/uptime`.

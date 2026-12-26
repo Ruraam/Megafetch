@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use megafetch_core::graph::NodeKind;
-use megafetch_core::model::{Level, RedactionState};
-use megafetch_core::probe::{Context, Env, Roots};
-use megafetch_core::report::field_names as F;
+use megafetch_core::model::{Level, ProbeInfo, ProbeState, RedactionState};
+use megafetch_core::probe::{Context, Env, PlatformCaps, Roots};
+use megafetch_core::report::{field_names as F, Report};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -69,6 +69,7 @@ fn base_fixture(name: &str) -> (PathBuf, Context) {
         ppid: Some(1),
         euid: Some(1000),
         cwd_error: None,
+        caps: PlatformCaps::detected(),
     };
     (root, ctx)
 }
@@ -1648,4 +1649,346 @@ fn m05_elf_kernel_arch_not_claimed_without_explicit_limit() {
         limits.contains("pas forcément") || limits.contains("aucune déduction"),
         "{limits}"
     );
+}
+
+fn probe_by_name<'a>(report: &'a Report, name: &str) -> &'a ProbeInfo {
+    report
+        .envelope
+        .probes
+        .iter()
+        .find(|p| p.name == name)
+        .unwrap_or_else(|| {
+            panic!(
+                "sonde {name} absente de l'inventaire: {:?}",
+                report.envelope.probes
+            )
+        })
+}
+
+#[test]
+fn m07_linux_inventory_reports_used_probes_and_no_unconditional_fallback() {
+    let (_root, ctx) = base_fixture("m07-linux-inventory");
+    write(
+        &ctx.roots.proc.join("self/mountinfo"),
+        &format!(
+            "30 1 0:26 / {} rw,nosuid - cgroup2 cgroup rw\n",
+            ctx.roots.sys.join("fs/cgroup").display()
+        ),
+    );
+    write(&ctx.roots.sys.join("fs/cgroup/memory.max"), "1073741824\n");
+    let report = megafetch_core::collect::collect(&ctx);
+
+    let names: Vec<&str> = report
+        .envelope
+        .probes
+        .iter()
+        .map(|p| p.name.as_str())
+        .collect();
+    assert_eq!(
+        names,
+        vec![
+            "os-release",
+            "procfs-kernel",
+            "procfs-cpu",
+            "procfs-meminfo",
+            "cgroup-memory-limit",
+            "statvfs-disk",
+            "procfs-uptime",
+            "env-context",
+            "strat-detect",
+        ],
+        "sur Linux avec procfs lisible, l'inventaire contient exactement les sondes tentées"
+    );
+    for p in &report.envelope.probes {
+        assert_eq!(p.version, "1");
+        assert!(!p.detail.is_empty(), "détail manquant pour {}", p.name);
+    }
+
+    for name in [
+        "os-release",
+        "procfs-cpu",
+        "procfs-meminfo",
+        "cgroup-memory-limit",
+        "procfs-uptime",
+        "env-context",
+        "strat-detect",
+    ] {
+        assert_eq!(
+            probe_by_name(&report, name).state,
+            ProbeState::Used,
+            "sonde {name} devrait être utilisée"
+        );
+    }
+    let expected_kernel = if PlatformCaps::detected().ffi_uname {
+        ProbeState::Used
+    } else {
+        ProbeState::Partial
+    };
+    assert_eq!(
+        probe_by_name(&report, "procfs-kernel").state,
+        expected_kernel
+    );
+    let expected_disk = if PlatformCaps::detected().ffi_statvfs {
+        ProbeState::Used
+    } else {
+        ProbeState::Disabled
+    };
+    assert_eq!(probe_by_name(&report, "statvfs-disk").state, expected_disk);
+    assert!(
+        !report
+            .envelope
+            .probes
+            .iter()
+            .any(|p| p.name == "uname-kernel" || p.name == "uname-hostname"),
+        "aucun repli uname ne doit être listé quand procfs a répondu"
+    );
+    assert!(report.system.os_name.value.is_some());
+    assert!(report.kernel.release.value.is_some());
+    assert!(report.cpu.model.value.is_some());
+    assert!(report.memory.total_kib.value.is_some());
+    assert!(report.memory.scope_limit_kib.value.is_some());
+    assert!(report.uptime.seconds.value.is_some());
+    assert!(report.context.hostname.value.is_some());
+}
+
+#[test]
+fn m07_disabled_ffi_guards_are_explicit_and_never_used() {
+    let (_root, mut ctx) = base_fixture("m07-disabled-ffi");
+    // Procfs reste lisible : la garde ABI ne doit malgré tout jamais faire
+    // annoncer procfs-kernel comme pleinement utilisée quand FFI est désactivée.
+    ctx.caps = PlatformCaps {
+        ffi_statvfs: false,
+        ffi_uname: false,
+    };
+    let report = megafetch_core::collect::collect(&ctx);
+
+    let disk = probe_by_name(&report, "statvfs-disk");
+    assert_eq!(disk.state, ProbeState::Disabled);
+    assert!(disk.detail.contains("garde ABI"), "{}", disk.detail);
+
+    let procfs_kernel = probe_by_name(&report, "procfs-kernel");
+    assert_eq!(procfs_kernel.state, ProbeState::Partial);
+    assert_ne!(procfs_kernel.state, ProbeState::Used);
+    assert!(
+        procfs_kernel.detail.contains("lecture /proc/sys/kernel"),
+        "{}",
+        procfs_kernel.detail
+    );
+    assert!(
+        procfs_kernel.detail.contains("garde ABI"),
+        "{}",
+        procfs_kernel.detail
+    );
+    assert!(
+        !report
+            .envelope
+            .probes
+            .iter()
+            .any(|p| p.name == "uname-kernel" || p.name == "uname-hostname"),
+        "le repli uname ne doit pas être listé quand procfs a répondu"
+    );
+    assert_eq!(probe_by_name(&report, "os-release").state, ProbeState::Used);
+    assert_eq!(report.kernel.release.value.as_deref(), Some("6.8.0-test"));
+    assert_eq!(report.context.hostname.value.as_deref(), Some("testhost"));
+    assert_eq!(report.disk.total_bytes.value, None);
+}
+
+#[test]
+fn m07_disabled_ffi_with_unreadable_procfs_distinguishes_unreadable_and_disabled() {
+    let (_root, mut ctx) = base_fixture("m07-disabled-ffi-unreadable");
+    // Fixture Bionic simulée : procfs noyau/hostname indisponible et gardes ABI off.
+    for rel in [
+        "sys/kernel/ostype",
+        "sys/kernel/osrelease",
+        "sys/kernel/version",
+        "sys/kernel/hostname",
+    ] {
+        fs::remove_file(ctx.roots.proc.join(rel)).unwrap();
+    }
+    ctx.caps = PlatformCaps {
+        ffi_statvfs: false,
+        ffi_uname: false,
+    };
+    let report = megafetch_core::collect::collect(&ctx);
+
+    let procfs_kernel = probe_by_name(&report, "procfs-kernel");
+    assert_eq!(procfs_kernel.state, ProbeState::Unreadable);
+    assert!(
+        procfs_kernel.detail.contains("garde ABI"),
+        "{}",
+        procfs_kernel.detail
+    );
+
+    let uname_kernel = probe_by_name(&report, "uname-kernel");
+    assert_eq!(uname_kernel.state, ProbeState::Disabled);
+    assert!(
+        uname_kernel.detail.contains("garde ABI"),
+        "{}",
+        uname_kernel.detail
+    );
+
+    let uname_hostname = probe_by_name(&report, "uname-hostname");
+    assert_eq!(uname_hostname.state, ProbeState::Disabled);
+    assert!(
+        uname_hostname.detail.contains("garde ABI"),
+        "{}",
+        uname_hostname.detail
+    );
+
+    for name in [
+        "statvfs-disk",
+        "procfs-kernel",
+        "uname-kernel",
+        "uname-hostname",
+    ] {
+        assert_ne!(
+            probe_by_name(&report, name).state,
+            ProbeState::Used,
+            "aucune sonde FFI/noyau ne doit être annoncée utilisée sur plateforme désactivée: {name}"
+        );
+    }
+    assert_eq!(probe_by_name(&report, "os-release").state, ProbeState::Used);
+    assert_eq!(report.kernel.release.value, None);
+    assert_eq!(report.kernel.name.value, None);
+    assert_eq!(report.disk.total_bytes.value, None);
+    assert_eq!(report.context.hostname.value, None);
+}
+
+#[test]
+fn m07_unreadable_attempted_probes_are_explicit() {
+    let (_root, mut ctx) = base_fixture("m07-unreadable");
+    for rel in [
+        "sys/kernel/ostype",
+        "sys/kernel/osrelease",
+        "sys/kernel/version",
+        "sys/kernel/hostname",
+        "cpuinfo",
+        "self/status",
+        "meminfo",
+        "self/cgroup",
+        "self/mountinfo",
+        "uptime",
+    ] {
+        let _ = fs::remove_file(ctx.roots.proc.join(rel));
+    }
+    let _ = fs::remove_file(ctx.roots.etc.join("os-release"));
+    let _ = fs::remove_file(ctx.roots.root.join("usr/lib/os-release"));
+    ctx.env = Env::from_pairs(vec![]);
+    ctx.ppid = None;
+    ctx.euid = None;
+    ctx.cwd_error = Some("getcwd a échoué: test M-07".into());
+
+    let report = megafetch_core::collect::collect(&ctx);
+    for name in [
+        "os-release",
+        "procfs-kernel",
+        "procfs-cpu",
+        "procfs-meminfo",
+        "cgroup-memory-limit",
+        "statvfs-disk",
+        "procfs-uptime",
+        "env-context",
+    ] {
+        let probe = probe_by_name(&report, name);
+        assert_eq!(
+            probe.state,
+            ProbeState::Unreadable,
+            "sonde {name} tentée en échec doit être illisible: {}",
+            probe.detail
+        );
+        assert!(!probe.detail.is_empty());
+    }
+    assert_eq!(
+        probe_by_name(&report, "strat-detect").state,
+        ProbeState::Used
+    );
+
+    // Les gardes ABI restent distinguables de l'échec de lecture tenté.
+    let (_root2, mut ctx2) = base_fixture("m07-unreadable-vs-disabled");
+    ctx2.caps = PlatformCaps {
+        ffi_statvfs: false,
+        ffi_uname: false,
+    };
+    let report2 = megafetch_core::collect::collect(&ctx2);
+    assert_eq!(
+        probe_by_name(&report2, "statvfs-disk").state,
+        ProbeState::Disabled
+    );
+    assert_eq!(
+        probe_by_name(&report2, "os-release").state,
+        ProbeState::Used
+    );
+}
+
+#[test]
+fn m07_statvfs_disabled_and_attempted_failure_are_distinct() {
+    let (_root, mut ctx) = base_fixture("m07-statvfs-states");
+    ctx.cwd = ctx.roots.root.join("chemin-inexistant-m07");
+    ctx.caps.ffi_statvfs = false;
+    let report = megafetch_core::collect::collect(&ctx);
+    let disabled = probe_by_name(&report, "statvfs-disk");
+    assert_eq!(disabled.state, ProbeState::Disabled);
+    assert!(disabled.detail.contains("garde ABI"), "{}", disabled.detail);
+    assert_eq!(report.disk.total_bytes.value, None);
+
+    if cfg!(all(
+        target_os = "linux",
+        target_pointer_width = "64",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    )) {
+        ctx.caps.ffi_statvfs = true;
+        let report = megafetch_core::collect::collect(&ctx);
+        let failed = probe_by_name(&report, "statvfs-disk");
+        assert_eq!(failed.state, ProbeState::Unreadable);
+        assert!(
+            failed.detail.contains("tenté") || failed.detail.contains("échec"),
+            "{}",
+            failed.detail
+        );
+        assert_eq!(report.disk.total_bytes.value, None);
+    }
+}
+
+#[test]
+fn m07_uname_fallback_entries_appear_only_when_attempted() {
+    let (_root, ctx) = base_fixture("m07-uname-fallback");
+    for rel in [
+        "sys/kernel/ostype",
+        "sys/kernel/osrelease",
+        "sys/kernel/version",
+        "sys/kernel/hostname",
+    ] {
+        fs::remove_file(ctx.roots.proc.join(rel)).unwrap();
+    }
+    let report = megafetch_core::collect::collect(&ctx);
+    let procfs_kernel = probe_by_name(&report, "procfs-kernel");
+    assert_eq!(procfs_kernel.state, ProbeState::Unreadable);
+    let expected = if PlatformCaps::detected().ffi_uname {
+        ProbeState::Used
+    } else {
+        ProbeState::Disabled
+    };
+    assert_eq!(probe_by_name(&report, "uname-kernel").state, expected);
+    assert_eq!(probe_by_name(&report, "uname-hostname").state, expected);
+    if expected == ProbeState::Used {
+        assert!(
+            procfs_kernel
+                .detail
+                .contains("repli uname(2) utilisé (voir uname-kernel)"),
+            "{}",
+            procfs_kernel.detail
+        );
+        assert_eq!(report.kernel.release.provenance.source, "syscall:uname");
+        assert_eq!(report.context.hostname.provenance.source, "syscall:uname");
+        assert!(report.kernel.release.value.is_some());
+        assert!(report.context.hostname.value.is_some());
+    } else {
+        assert!(
+            procfs_kernel.detail.contains("désactivé par garde ABI"),
+            "{}",
+            procfs_kernel.detail
+        );
+        assert_eq!(report.kernel.release.value, None);
+        assert_eq!(report.context.hostname.value, None);
+    }
 }

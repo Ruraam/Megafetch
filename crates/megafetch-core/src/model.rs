@@ -177,10 +177,46 @@ pub struct Envelope {
     pub redaction: RedactionState,
 }
 
+/// État d'une sonde dans l'enveloppe :
+/// - `Used` : réellement tentée avec au moins une source exploitable/exécutée ;
+/// - `Partial` : tentée avec au moins une source exploitable, mais une capacité
+///   gardée ABI de la sonde est désactivée (ex. procfs noyau lisible alors que
+///   le repli `uname(2)` est désactivé) ;
+/// - `Disabled` : non tentée car désactivée par une garde ABI ;
+/// - `Unreadable` : tentée mais lecture/appel en échec ou aucune source exploitable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProbeState {
+    Used,
+    Partial,
+    Disabled,
+    Unreadable,
+}
+
+impl ProbeState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ProbeState::Used => "utilisée",
+            ProbeState::Partial => "partielle",
+            ProbeState::Disabled => "désactivée",
+            ProbeState::Unreadable => "illisible",
+        }
+    }
+}
+
+impl fmt::Display for ProbeState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProbeInfo {
     pub name: String,
     pub version: String,
+    /// État réel de la sonde (jamais déclarée exécutée sans preuve).
+    pub state: ProbeState,
+    /// Détail factuel : source lue, repli effectif, garde ABI ou erreur.
+    pub detail: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use megafetch_core::probe::{Context, Env, Roots};
+use megafetch_core::probe::{Context, Env, PlatformCaps, Roots};
 use megafetch_core::report::field_names as F;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -64,6 +64,7 @@ fn fixture_ctx(name: &str) -> Context {
         ppid: Some(1),
         euid: Some(1000),
         cwd_error: None,
+        caps: PlatformCaps::detected(),
     }
 }
 
@@ -573,4 +574,51 @@ fn kernel_block_opens_for_kernel_version_only() {
         !term.contains("MegaFetch"),
         "enveloppe ne doit pas figurer: {term}"
     );
+}
+
+#[test]
+fn m07_json_envelope_probes_emit_state_and_detail() {
+    let mut ctx = fixture_ctx("m07-json");
+    fs::remove_file(ctx.roots.etc.join("os-release")).unwrap();
+    ctx.caps = PlatformCaps {
+        ffi_statvfs: false,
+        ffi_uname: false,
+    };
+    let report = megafetch_core::collect::collect(&ctx);
+    let rr = megafetch_core::redact::RedactedReport::unredacted(report.clone());
+    let json = megafetch_cli::render::json::render(&rr);
+    assert!(json.contains("\"probes\":["), "{json}");
+    assert!(
+        json.contains(
+            "\"name\":\"statvfs-disk\",\"version\":\"1\",\"state\":\"désactivée\",\"detail\":"
+        ),
+        "statvfs désactivée absente: {json}"
+    );
+    assert!(
+        json.contains(
+            "\"name\":\"os-release\",\"version\":\"1\",\"state\":\"illisible\",\"detail\":"
+        ),
+        "os-release illisible absent: {json}"
+    );
+    assert!(
+        json.contains(
+            "\"name\":\"procfs-kernel\",\"version\":\"1\",\"state\":\"partielle\",\"detail\":"
+        ),
+        "procfs-kernel partielle absent (FFI désactivée): {json}"
+    );
+    assert!(json.contains("\"state\":\"utilisée\""), "{json}");
+
+    // Enveloppe masquée : aucun probe ne doit fuiter.
+    let masked_allow = vec![F::KERNEL_RELEASE.to_string()];
+    let masked = megafetch_core::redact::RedactedReport::scrub(&report, &masked_allow);
+    let masked_json = megafetch_cli::render::json::render(&masked);
+    assert!(!masked_json.contains("\"probes\""), "{masked_json}");
+    assert!(!masked_json.contains("\"garde ABI\""), "{masked_json}");
+
+    // Enveloppe autorisée mais sobre : probes vide, aucun détail de sonde.
+    let env_allow = vec![F::ENVELOPE.to_string()];
+    let env_rr = megafetch_core::redact::RedactedReport::scrub(&report, &env_allow);
+    let env_json = megafetch_cli::render::json::render(&env_rr);
+    assert!(env_json.contains("\"probes\":[]"), "{env_json}");
+    assert!(!env_json.contains("\"garde ABI\""), "{env_json}");
 }

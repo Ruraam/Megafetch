@@ -266,6 +266,12 @@ fn emit_envelope(o: &mut Json, e: &Envelope) {
         o.comma();
         o.key("version");
         o.str(&p.version);
+        o.comma();
+        o.key("state");
+        o.str(p.state.as_str());
+        o.comma();
+        o.key("detail");
+        o.str(&p.detail);
         o.obj_close();
     }
     o.arr_close();

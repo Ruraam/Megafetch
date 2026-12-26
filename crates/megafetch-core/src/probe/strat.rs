@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use crate::graph::{Edge, EdgeKind, Graph, Node, NodeKind};
-use crate::model::{Level, Provenance};
-use crate::probe::{path_exists, read_to_string, Context};
+use crate::model::{Level, ProbeState, Provenance};
+use crate::probe::{path_exists, read_to_string, Context, ProbeLog, PROBE_STRAT_DETECT};
 use crate::report::{ContextInfo, KernelInfo};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -19,7 +19,12 @@ pub struct StratResult {
     pub limitations: Vec<String>,
 }
 
-pub fn collect(ctx: &Context, kernel: &KernelInfo, ctx_info: &ContextInfo) -> StratResult {
+pub fn collect(
+    ctx: &Context,
+    kernel: &KernelInfo,
+    ctx_info: &ContextInfo,
+    probes: &mut ProbeLog,
+) -> StratResult {
     let mut detections: Vec<Detection> = Vec::new();
     let mut limitations: Vec<String> = Vec::new();
 
@@ -341,6 +346,17 @@ pub fn collect(ctx: &Context, kernel: &KernelInfo, ctx_info: &ContextInfo) -> St
         "imbrications entre environnements ajoutées uniquement si prouvées (sinon aucune arête)"
             .into(),
     );
+
+    let detection_names: Vec<String> = detections
+        .iter()
+        .map(|d| format!("{}[{}]", d.name, d.level.as_str()))
+        .collect();
+    let strat_detail = if detection_names.is_empty() {
+        "détections retenues: aucune".to_string()
+    } else {
+        format!("détections retenues: {}", detection_names.join(", "))
+    };
+    probes.record(PROBE_STRAT_DETECT, ProbeState::Used, strat_detail);
 
     StratResult {
         graph,

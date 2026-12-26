@@ -257,13 +257,27 @@
             "additionalProperties": false,
             "required": [
               "name",
-              "version"
+              "version",
+              "state",
+              "detail"
             ],
             "properties": {
               "name": {
                 "type": "string"
               },
               "version": {
+                "type": "string"
+              },
+              "state": {
+                "type": "string",
+                "enum": [
+                  "utilisée",
+                  "partielle",
+                  "désactivée",
+                  "illisible"
+                ]
+              },
+              "detail": {
                 "type": "string"
               }
             }

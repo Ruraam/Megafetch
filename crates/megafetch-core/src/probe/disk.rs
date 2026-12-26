@@ -1,14 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use crate::model::{Field, Level, Provenance};
-use crate::probe::Context;
+use crate::model::{Field, Level, ProbeState, Provenance};
+use crate::probe::{CallOutcome, Context, ProbeLog, PROBE_STATVFS_DISK};
 use crate::report::DiskInfo;
 use std::ffi::CString;
 use std::os::unix::ffi::OsStrExt;
 
-pub fn collect(ctx: &Context) -> DiskInfo {
+pub fn collect(ctx: &Context, probes: &mut ProbeLog) -> DiskInfo {
     // cwd en échec = INCONNU motivé, jamais "/" en LU.
     if let Some(err) = &ctx.cwd_error {
+        probes.record(
+            PROBE_STATVFS_DISK,
+            ProbeState::Unreadable,
+            format!("non tentée: getcwd illisible ({err})"),
+        );
         let p = Provenance::new("syscall:getcwd", "répertoire courant du processus")
             .with_limit(err.clone());
         return DiskInfo {
@@ -26,41 +31,53 @@ pub fn collect(ctx: &Context) -> DiskInfo {
         "répertoire courant du processus (std::env::current_dir)",
     );
 
-    match statvfs_bytes(&path) {
-        Some((total, free)) => DiskInfo {
-            scope_path: Field::known(path_str, Level::Lu, cwd_prov.clone()),
-            total_bytes: Field::known(
-                total,
-                Level::Mesure,
-                Provenance::new(
-                    &source,
-                    "appel statvfs (taille totale du système de fichiers du périmètre courant)",
+    match statvfs_bytes(&path, ctx.caps.ffi_statvfs) {
+        CallOutcome::Value((total, free)) => {
+            probes.record(
+                PROBE_STATVFS_DISK,
+                ProbeState::Used,
+                "appel statvfs(3) sur le répertoire courant",
+            );
+            DiskInfo {
+                scope_path: Field::known(path_str, Level::Lu, cwd_prov.clone()),
+                total_bytes: Field::known(
+                    total,
+                    Level::Mesure,
+                    Provenance::new(
+                        &source,
+                        "appel statvfs (taille totale du système de fichiers du périmètre courant)",
+                    ),
                 ),
-            ),
-            free_bytes: Field::known(
-                free,
-                Level::Mesure,
-                Provenance::new(
-                    &source,
-                    "appel statvfs (espace disponible pour l'utilisateur courant, f_bavail)",
+                free_bytes: Field::known(
+                    free,
+                    Level::Mesure,
+                    Provenance::new(
+                        &source,
+                        "appel statvfs (espace disponible pour l'utilisateur courant, f_bavail)",
+                    ),
                 ),
-            ),
-            source: Field::known(
-                "statvfs".into(),
-                Level::Lu,
-                Provenance::new(&source, "appel système statvfs"),
-            ),
-        },
-        None => {
-            let reason = if cfg!(all(
-                target_os = "linux",
-                target_pointer_width = "64",
-                any(target_arch = "aarch64", target_arch = "x86_64")
-            )) {
-                "statvfs a échoué ou chemin invalide".to_string()
-            } else {
-                "FFI statvfs désactivé: ABI non prouvée (gardes: linux 64-bit aarch64/x86_64 uniquement; bionic/Termux non prouvé)".to_string()
+                source: Field::known(
+                    "statvfs".into(),
+                    Level::Lu,
+                    Provenance::new(&source, "appel système statvfs"),
+                ),
+            }
+        }
+        outcome => {
+            let (reason, probe_state, probe_detail) = match outcome {
+                CallOutcome::Disabled => (
+                    "FFI statvfs désactivé: ABI non prouvée (gardes: linux 64-bit aarch64/x86_64 uniquement; bionic/Termux non prouvé)".to_string(),
+                    ProbeState::Disabled,
+                    "garde ABI: statvfs(3) non appelée (Linux 64-bit aarch64/x86_64 requis; bionic/Termux non prouvé)".to_string(),
+                ),
+                CallOutcome::Failed => (
+                    "statvfs a échoué ou chemin invalide".to_string(),
+                    ProbeState::Unreadable,
+                    "appel statvfs(3) tenté mais en échec ou chemin invalide".to_string(),
+                ),
+                CallOutcome::Value(_) => unreachable!("cas Value traité ci-dessus"),
             };
+            probes.record(PROBE_STATVFS_DISK, probe_state, probe_detail);
             DiskInfo {
                 scope_path: Field::known(path_str, Level::Lu, cwd_prov.clone()),
                 total_bytes: Field::unknown(
@@ -122,15 +139,15 @@ extern "C" {
     fn statvfs(path: *const ::std::os::raw::c_char, buf: *mut Statvfs) -> ::std::os::raw::c_int;
 }
 
-fn statvfs_bytes(path: &std::path::Path) -> Option<(u64, u64)> {
+fn statvfs_bytes(path: &std::path::Path, ffi_enabled: bool) -> CallOutcome<(u64, u64)> {
     #[cfg(not(all(
         target_os = "linux",
         target_pointer_width = "64",
         any(target_arch = "aarch64", target_arch = "x86_64")
     )))]
     {
-        let _ = path;
-        return None;
+        let _ = (path, ffi_enabled);
+        return CallOutcome::Disabled;
     }
     #[cfg(all(
         target_os = "linux",
@@ -138,17 +155,23 @@ fn statvfs_bytes(path: &std::path::Path) -> Option<(u64, u64)> {
         any(target_arch = "aarch64", target_arch = "x86_64")
     ))]
     {
+        if !ffi_enabled {
+            return CallOutcome::Disabled;
+        }
         // JUSTIFICATION UNSAFE (écrite) — maintien validé sous gardes ABI strictes (Rom, lot 1-ter).
         // But : taille/espace libre du FS du périmètre courant sans sous-processus.
         // Alternative sûre : aucune API std stable; /proc ne fournit pas ces tailles.
         // Périmètre : 1 appel FFI statvfs(3), pointeurs valides (CString NUL-terminé, buffer local).
         // ABI : struct statvfs Linux 64-bit aarch64/x86_64 (c_ulong 8 octets) ; bionic/Termux non prouvé => désactivé.
         const _: () = assert!(std::mem::size_of::<Statvfs>() == 112);
-        let c = CString::new(path.as_os_str().as_bytes()).ok()?;
+        let c = match CString::new(path.as_os_str().as_bytes()) {
+            Ok(c) => c,
+            Err(_) => return CallOutcome::Failed,
+        };
         let mut buf: Statvfs = unsafe { std::mem::zeroed() };
         let rc = unsafe { statvfs(c.as_ptr(), &mut buf as *mut Statvfs) };
         if rc != 0 {
-            return None;
+            return CallOutcome::Failed;
         }
         let frsize = if buf.f_frsize == 0 {
             buf.f_bsize as u64
@@ -157,6 +180,6 @@ fn statvfs_bytes(path: &std::path::Path) -> Option<(u64, u64)> {
         };
         let total = (buf.f_blocks as u64).saturating_mul(frsize);
         let free = (buf.f_bavail as u64).saturating_mul(frsize);
-        Some((total, free))
+        CallOutcome::Value((total, free))
     }
 }

@@ -12,6 +12,84 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::model::{ProbeInfo, ProbeState};
+
+/// Version du format logique de chaque sonde dans l'inventaire.
+pub const PROBE_VERSION: &str = "1";
+
+pub const PROBE_OS_RELEASE: &str = "os-release";
+pub const PROBE_PROCFS_KERNEL: &str = "procfs-kernel";
+pub const PROBE_PROCFS_CPU: &str = "procfs-cpu";
+pub const PROBE_PROCFS_MEMINFO: &str = "procfs-meminfo";
+pub const PROBE_CGROUP_MEMORY_LIMIT: &str = "cgroup-memory-limit";
+pub const PROBE_STATVFS_DISK: &str = "statvfs-disk";
+pub const PROBE_PROCFS_UPTIME: &str = "procfs-uptime";
+pub const PROBE_ENV_CONTEXT: &str = "env-context";
+pub const PROBE_STRAT_DETECT: &str = "strat-detect";
+/// Replis conditionnels : présents dans l'inventaire uniquement s'ils sont
+/// réellement tentés (ou bloqués par la garde ABI au moment du repli).
+pub const PROBE_UNAME_KERNEL: &str = "uname-kernel";
+pub const PROBE_UNAME_HOSTNAME: &str = "uname-hostname";
+
+/// Capacités de plateforme injectables (les tests peuvent simuler des gardes
+/// ABI désactivées sans changer le comportement réel de la cible).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlatformCaps {
+    pub ffi_statvfs: bool,
+    pub ffi_uname: bool,
+}
+
+impl PlatformCaps {
+    /// Gardes ABI réelles du binaire courant : FFI activées uniquement sur
+    /// Linux 64-bit aarch64/x86_64. Bionic/Termux n'est pas revendiqué.
+    pub fn detected() -> Self {
+        let abi = cfg!(all(
+            target_os = "linux",
+            target_pointer_width = "64",
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        ));
+        Self {
+            ffi_statvfs: abi,
+            ffi_uname: abi,
+        }
+    }
+}
+
+/// Résultat d'un appel optionnel soumis à garde ABI : permet de distinguer
+/// « désactivé par garde » de « tenté mais en échec ».
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CallOutcome<T> {
+    Value(T),
+    Disabled,
+    Failed,
+}
+
+/// Journal ordonné des sondes évaluées pendant une collecte (exécutées,
+/// désactivées par garde ABI ou illisibles).
+#[derive(Debug, Default)]
+pub struct ProbeLog {
+    entries: Vec<ProbeInfo>,
+}
+
+impl ProbeLog {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn record(&mut self, name: &str, state: ProbeState, detail: impl Into<String>) {
+        self.entries.push(ProbeInfo {
+            name: name.into(),
+            version: PROBE_VERSION.into(),
+            state,
+            detail: detail.into(),
+        });
+    }
+
+    pub fn finish(self) -> Vec<ProbeInfo> {
+        self.entries
+    }
+}
+
 /// Racines injectables pour les tests sur fixtures.
 #[derive(Debug, Clone)]
 pub struct Roots {
@@ -101,6 +179,8 @@ pub struct Context {
     pub euid: Option<u32>,
     /// Erreur éventuelle de récupération du cwd ; si présente, cwd n'a aucune valeur de preuve.
     pub cwd_error: Option<String>,
+    /// Capacités FFI/ABI de la plateforme (détectées par défaut, injectables en test).
+    pub caps: PlatformCaps,
 }
 
 impl Context {
@@ -124,6 +204,7 @@ impl Context {
             ppid,
             euid,
             cwd_error,
+            caps: PlatformCaps::detected(),
         }
     }
 }

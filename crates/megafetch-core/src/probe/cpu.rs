@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use crate::model::{Conflict, Field, Level, Provenance};
-use crate::probe::{read_to_string_meta, truncation_limit, Context};
+use crate::model::{Conflict, Field, Level, ProbeState, Provenance};
+use crate::probe::{read_to_string_meta, truncation_limit, Context, ProbeLog, PROBE_PROCFS_CPU};
 use crate::report::CpuInfo;
 
 pub struct CpuResult {
@@ -9,7 +9,7 @@ pub struct CpuResult {
     pub conflicts: Vec<Conflict>,
 }
 
-pub fn collect(ctx: &Context) -> CpuResult {
+pub fn collect(ctx: &Context, probes: &mut ProbeLog) -> CpuResult {
     let proc = &ctx.roots.proc;
     let cpuinfo_path = proc.join("cpuinfo");
     let status_path = proc.join("self/status");
@@ -117,6 +117,39 @@ pub fn collect(ctx: &Context) -> CpuResult {
     // no silent arbitration: if only one source exists, use it.
     let _ = affinity_count; // used above
     let _ = &mut conflicts;
+
+    // Inventaire : la sonde procfs-cpu a réellement tenté /proc/cpuinfo et
+    // /proc/self/status ; elle n'est « utilisée » que si au moins une lecture
+    // a abouti, sinon elle est explicitement « illisible ».
+    let cpuinfo_ok = cpuinfo.as_ref().is_ok();
+    let status_ok = status.as_ref().is_ok();
+    let mut cpu_detail_parts = Vec::new();
+    match &cpuinfo {
+        Ok(rt) => cpu_detail_parts.push(format!(
+            "{} lu{}",
+            cpuinfo_path.display(),
+            if rt.truncated { " (tronqué)" } else { "" }
+        )),
+        Err(e) => cpu_detail_parts.push(format!("{} illisible: {e}", cpuinfo_path.display())),
+    }
+    match &status {
+        Ok(rt) => cpu_detail_parts.push(format!(
+            "{} lu{}",
+            status_path.display(),
+            if rt.truncated { " (tronqué)" } else { "" }
+        )),
+        Err(e) => cpu_detail_parts.push(format!("{} illisible: {e}", status_path.display())),
+    }
+    let cpu_probe_state = if cpuinfo_ok || status_ok {
+        ProbeState::Used
+    } else {
+        ProbeState::Unreadable
+    };
+    probes.record(
+        PROBE_PROCFS_CPU,
+        cpu_probe_state,
+        cpu_detail_parts.join("; "),
+    );
 
     CpuResult {
         info: CpuInfo {

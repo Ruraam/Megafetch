@@ -1,20 +1,49 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use crate::model::{Field, Provenance};
-use crate::probe::{parse_os_release, read_to_string_meta, read_to_string_trim_meta, Context};
+use crate::model::{Field, ProbeState, Provenance};
+use crate::probe::{
+    parse_os_release, read_to_string_meta, read_to_string_trim_meta, CallOutcome, Context,
+    ProbeLog, PROBE_OS_RELEASE, PROBE_PROCFS_KERNEL, PROBE_UNAME_KERNEL,
+};
 use crate::report::{KernelInfo, SystemInfo};
 
-pub fn collect_system(ctx: &Context) -> SystemInfo {
+pub fn collect_system(ctx: &Context, probes: &mut ProbeLog) -> SystemInfo {
     // Source réelle : /etc/os-release, puis /usr/lib/os-release (provenance exacte du fichier lu).
     let etc_path = ctx.roots.etc.join("os-release");
     let usr_path = ctx.roots.root.join("usr/lib/os-release");
-    let (content, os_release_path) = match read_to_string_meta(&etc_path) {
-        Ok(r) => (Ok(r), etc_path.clone()),
+    let (content, os_release_path, probe_detail) = match read_to_string_meta(&etc_path) {
+        Ok(r) => (
+            Ok(r),
+            etc_path.clone(),
+            format!("lecture {}", etc_path.display()),
+        ),
         Err(e1) => match read_to_string_meta(&usr_path) {
-            Ok(r) => (Ok(r), usr_path.clone()),
-            Err(e2) => (Err(format!("{e1}; repli {e2}")), etc_path.clone()),
+            Ok(r) => (
+                Ok(r),
+                usr_path.clone(),
+                format!(
+                    "repli {} ({} illisible: {e1})",
+                    usr_path.display(),
+                    etc_path.display()
+                ),
+            ),
+            Err(e2) => (
+                Err(format!("{e1}; repli {e2}")),
+                etc_path.clone(),
+                format!(
+                    "{} illisible: {e1}; repli {} illisible: {e2}",
+                    etc_path.display(),
+                    usr_path.display()
+                ),
+            ),
         },
     };
+    let probe_state = if content.is_ok() {
+        ProbeState::Used
+    } else {
+        ProbeState::Unreadable
+    };
+    probes.record(PROBE_OS_RELEASE, probe_state, probe_detail);
     match content {
         Ok(rt) => {
             let text = &rt.text;
@@ -61,36 +90,113 @@ pub fn collect_system(ctx: &Context) -> SystemInfo {
     }
 }
 
-pub fn collect_kernel(ctx: &Context) -> KernelInfo {
+pub fn collect_kernel(ctx: &Context, probes: &mut ProbeLog) -> KernelInfo {
     let proc = &ctx.roots.proc;
     let ostype = read_to_string_trim_meta(&proc.join("sys/kernel/ostype"));
     let osrelease = read_to_string_trim_meta(&proc.join("sys/kernel/osrelease"));
     let version = read_to_string_trim_meta(&proc.join("sys/kernel/version"));
+    let ostype_err = ostype.as_ref().err().cloned();
+    let osrelease_err = osrelease.as_ref().err().cloned();
+    let version_err = version.as_ref().err().cloned();
 
     // Repli syscall uname(2) si procfs refusé (dégradation honnête, cas PRoot observé).
     let uname_fb = if ostype.is_err() || osrelease.is_err() || version.is_err() {
-        uname_syscall()
+        Some(uname_syscall(ctx.caps.ffi_uname))
     } else {
         None
+    };
+    let uname_data = match &uname_fb {
+        Some(CallOutcome::Value(u)) => Some(u),
+        _ => None,
     };
 
     let name = text_field(
         &proc.join("sys/kernel/ostype"),
         ostype,
-        uname_fb.as_ref().and_then(|u| u.sysname.clone()),
+        uname_data.and_then(|u| u.sysname.clone()),
     );
     let release = text_field(
         &proc.join("sys/kernel/osrelease"),
         osrelease,
-        uname_fb.as_ref().and_then(|u| u.release.clone()),
+        uname_data.and_then(|u| u.release.clone()),
     );
     let kversion = text_field(
         &proc.join("sys/kernel/version"),
         version,
-        uname_fb.as_ref().and_then(|u| u.version.clone()),
+        uname_data.and_then(|u| u.version.clone()),
     );
 
-    let arch = detect_arch(ctx, uname_fb.as_ref().and_then(|u| u.machine.clone()));
+    let arch = detect_arch(ctx, uname_data.and_then(|u| u.machine.clone()));
+
+    let mut procfs_ok = Vec::new();
+    let mut procfs_err = Vec::new();
+    for (label, err) in [
+        ("ostype", &ostype_err),
+        ("osrelease", &osrelease_err),
+        ("version", &version_err),
+    ] {
+        match err {
+            Some(e) => procfs_err.push(format!("{label}: {e}")),
+            None => procfs_ok.push(label),
+        }
+    }
+    let procfs_read_some = !procfs_ok.is_empty();
+    let procfs_state = if !procfs_read_some {
+        ProbeState::Unreadable
+    } else if !ctx.caps.ffi_uname {
+        // Ne jamais annoncer la sonde pleinement utilisée quand le repli ABI
+        // uname(2) est désactivé sur la plateforme, même si procfs a répondu.
+        ProbeState::Partial
+    } else {
+        ProbeState::Used
+    };
+    let fallback_note = match &uname_fb {
+        Some(CallOutcome::Value(_)) => "repli uname(2) utilisé (voir uname-kernel)".to_string(),
+        Some(CallOutcome::Disabled) => "repli uname(2) désactivé par garde ABI".to_string(),
+        Some(CallOutcome::Failed) => "repli uname(2) tenté mais en échec".to_string(),
+        None if !ctx.caps.ffi_uname => {
+            "repli uname(2) non tenté: désactivé par garde ABI".to_string()
+        }
+        None => String::new(),
+    };
+    let mut detail_parts = Vec::new();
+    if !procfs_read_some {
+        detail_parts.push(format!(
+            "lecture /proc/sys/kernel impossible ({})",
+            procfs_err.join("; ")
+        ));
+    } else {
+        let mut read_detail = format!("lecture /proc/sys/kernel {}", procfs_ok.join(","));
+        if !procfs_err.is_empty() {
+            read_detail.push_str(&format!("; échecs: {}", procfs_err.join("; ")));
+        }
+        detail_parts.push(read_detail);
+    }
+    if !fallback_note.is_empty() {
+        detail_parts.push(fallback_note);
+    }
+    detail_parts.push(format!("architecture: {}", arch.provenance.source));
+    let procfs_detail = detail_parts.join("; ");
+    probes.record(PROBE_PROCFS_KERNEL, procfs_state, procfs_detail);
+    if let Some(outcome) = uname_fb {
+        match outcome {
+            CallOutcome::Value(_) => probes.record(
+                PROBE_UNAME_KERNEL,
+                ProbeState::Used,
+                "repli syscall:uname(2) après fichier(s) /proc/sys/kernel illisible(s)",
+            ),
+            CallOutcome::Disabled => probes.record(
+                PROBE_UNAME_KERNEL,
+                ProbeState::Disabled,
+                "repli syscall:uname(2) désactivé par garde ABI (Linux 64-bit aarch64/x86_64 requis; bionic/Termux non prouvé)",
+            ),
+            CallOutcome::Failed => probes.record(
+                PROBE_UNAME_KERNEL,
+                ProbeState::Unreadable,
+                "repli syscall:uname(2) tenté mais en échec",
+            ),
+        }
+    }
 
     KernelInfo {
         name,
@@ -292,7 +398,7 @@ fn cstr_from_buf(buf: &[u8]) -> Option<String> {
     }
 }
 
-fn uname_syscall() -> Option<UnameData> {
+fn uname_syscall(ffi_enabled: bool) -> CallOutcome<UnameData> {
     // Garde ABI stricte (arbitrage Rom: maintien validé sous gardes).
     // Activé uniquement sur Linux 64-bit aarch64/x86_64. Bionic/Termux non prouvé => repli INCONNU.
     #[cfg(not(all(
@@ -301,7 +407,8 @@ fn uname_syscall() -> Option<UnameData> {
         any(target_arch = "aarch64", target_arch = "x86_64")
     )))]
     {
-        return None;
+        let _ = ffi_enabled;
+        CallOutcome::Disabled
     }
     #[cfg(all(
         target_os = "linux",
@@ -309,6 +416,9 @@ fn uname_syscall() -> Option<UnameData> {
         any(target_arch = "aarch64", target_arch = "x86_64")
     ))]
     {
+        if !ffi_enabled {
+            return CallOutcome::Disabled;
+        }
         // JUSTIFICATION UNSAFE (écrite, lot 1-bis point 1/7) — maintien validé sous gardes ABI strictes (Rom).
         // But: repli quand /proc/sys/kernel/* est illisible (cas observé en PRoot), sans sous-processus.
         // Alternative sûre: aucune API std; /proc tenté en premier.
@@ -319,9 +429,9 @@ fn uname_syscall() -> Option<UnameData> {
         let mut buf: UtsName = unsafe { std::mem::zeroed() };
         let rc = unsafe { uname(&mut buf as *mut UtsName) };
         if rc != 0 {
-            return None;
+            return CallOutcome::Failed;
         }
-        Some(UnameData {
+        CallOutcome::Value(UnameData {
             sysname: cstr_from_buf(&buf.sysname),
             nodename: cstr_from_buf(&buf.nodename),
             release: cstr_from_buf(&buf.release),
@@ -331,8 +441,15 @@ fn uname_syscall() -> Option<UnameData> {
     }
 }
 
-pub fn uname_hostname_fallback() -> Option<String> {
-    uname_syscall().and_then(|u| u.nodename)
+pub fn uname_hostname_fallback(ffi_enabled: bool) -> CallOutcome<String> {
+    match uname_syscall(ffi_enabled) {
+        CallOutcome::Value(u) => match u.nodename {
+            Some(name) if !name.is_empty() => CallOutcome::Value(name),
+            _ => CallOutcome::Failed,
+        },
+        CallOutcome::Disabled => CallOutcome::Disabled,
+        CallOutcome::Failed => CallOutcome::Failed,
+    }
 }
 
 #[cfg(test)]

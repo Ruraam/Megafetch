@@ -44,9 +44,10 @@ temps réel, exploration interactive, confidentialité avancée.
 
 ## 4. Reproductibilité des observations
 Chaque rapport embarque une enveloppe : version MegaFetch, version du schéma, sondes
-utilisées et leurs versions, conditions de mesure, limitations rencontrées, état de
-rédaction. `compare` et `diff` refusent ou signalent explicitement toute comparaison
-entre schémas/sondes incompatibles. Aucun identifiant de machine dans l'enveloppe.
+évaluées avec leur version, état (`utilisée`/`partielle`/`désactivée`/`illisible`) et motif,
+conditions de mesure, limitations rencontrées, état de rédaction. `compare` et `diff`
+refusent ou signalent explicitement toute comparaison entre schémas/sondes
+incompatibles. Aucun identifiant de machine dans l'enveloppe.
 
 ## 5. Moteur séparé du rendu
 ```text

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use crate::model::{Envelope, ProbeInfo, RedactionState, Sobriety};
-use crate::probe::{self, Context};
+use crate::model::{Envelope, RedactionState, Sobriety};
+use crate::probe::{self, Context, ProbeLog};
 use crate::report::Report;
 use std::time::Instant;
 
@@ -9,16 +9,17 @@ use std::time::Instant;
 /// La preuve structurelle est l'absence de std::process::Command dans le chemin de collecte.
 pub fn collect(ctx: &Context) -> Report {
     let start = Instant::now();
+    let mut probes = ProbeLog::new();
 
-    let system = probe::os::collect_system(ctx);
-    let kernel = probe::os::collect_kernel(ctx);
-    let cpu_res = probe::cpu::collect(ctx);
-    let memory = probe::memory::collect(ctx);
-    let disk = probe::disk::collect(ctx);
-    let uptime = probe::uptime::collect(ctx);
-    let ctx_res = probe::envinfo::collect(ctx);
+    let system = probe::os::collect_system(ctx, &mut probes);
+    let kernel = probe::os::collect_kernel(ctx, &mut probes);
+    let cpu_res = probe::cpu::collect(ctx, &mut probes);
+    let memory = probe::memory::collect(ctx, &mut probes);
+    let disk = probe::disk::collect(ctx, &mut probes);
+    let uptime = probe::uptime::collect(ctx, &mut probes);
+    let ctx_res = probe::envinfo::collect(ctx, &mut probes);
 
-    let strat = probe::strat::collect(ctx, &kernel, &ctx_res.info);
+    let strat = probe::strat::collect(ctx, &kernel, &ctx_res.info, &mut probes);
 
     let mut conflicts = Vec::new();
     conflicts.extend(cpu_res.conflicts);
@@ -49,7 +50,7 @@ pub fn collect(ctx: &Context) -> Report {
     let envelope = Envelope {
         megafetch_version: crate::VERSION.to_string(),
         schema_version: crate::SCHEMA_VERSION,
-        probes: probe_inventory(),
+        probes: probes.finish(),
         measurement_conditions: vec![
             "collecte locale, lecture directe /proc,/sys,env,statvfs".into(),
             "aucun sous-processus en collecte standard".into(),
@@ -142,47 +143,6 @@ fn all_field_limits(
     field_limits(&context.terminal_type, &mut v);
     field_limits(&context.tty_path, &mut v);
     v
-}
-
-fn probe_inventory() -> Vec<ProbeInfo> {
-    vec![
-        ProbeInfo {
-            name: "os-release".into(),
-            version: "1".into(),
-        },
-        ProbeInfo {
-            name: "procfs-kernel".into(),
-            version: "1".into(),
-        },
-        ProbeInfo {
-            name: "procfs-cpu".into(),
-            version: "1".into(),
-        },
-        ProbeInfo {
-            name: "procfs-meminfo".into(),
-            version: "1".into(),
-        },
-        ProbeInfo {
-            name: "cgroup-memory-limit".into(),
-            version: "1".into(),
-        },
-        ProbeInfo {
-            name: "statvfs-disk".into(),
-            version: "1".into(),
-        },
-        ProbeInfo {
-            name: "procfs-uptime".into(),
-            version: "1".into(),
-        },
-        ProbeInfo {
-            name: "env-context".into(),
-            version: "1".into(),
-        },
-        ProbeInfo {
-            name: "strat-detect".into(),
-            version: "1".into(),
-        },
-    ]
 }
 
 fn read_self_rss(ctx: &Context) -> (Option<u64>, Option<u64>) {

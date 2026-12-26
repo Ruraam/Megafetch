@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use crate::model::{Candidate, Conflict, Field, Level, Provenance};
-use crate::probe::{read_link, read_to_string_trim_meta, truncation_limit, Context};
+use crate::model::{Candidate, Conflict, Field, FieldState, Level, ProbeState, Provenance};
+use crate::probe::{
+    read_link, read_to_string_trim_meta, truncation_limit, CallOutcome, Context, ProbeLog,
+    PROBE_ENV_CONTEXT, PROBE_UNAME_HOSTNAME,
+};
 use crate::report::ContextInfo;
 
 pub struct ContextResult {
@@ -9,27 +12,80 @@ pub struct ContextResult {
     pub conflicts: Vec<Conflict>,
 }
 
-pub fn collect(ctx: &Context) -> ContextResult {
+pub fn collect(ctx: &Context, probes: &mut ProbeLog) -> ContextResult {
     let mut conflicts = Vec::new();
 
-    let hostname = collect_hostname(ctx, &mut conflicts);
+    let (hostname, uname_hostname) = collect_hostname(ctx, &mut conflicts);
     let user = collect_user(ctx);
     let shell = collect_shell(ctx);
     let (terminal_type, tty_path) = collect_terminal(ctx, &mut conflicts);
 
-    ContextResult {
-        info: ContextInfo {
-            user,
-            hostname,
-            shell,
-            terminal_type,
-            tty_path,
-        },
-        conflicts,
+    let info = ContextInfo {
+        user,
+        hostname,
+        shell,
+        terminal_type,
+        tty_path,
+    };
+
+    // Inventaire : env-context n'est « utilisée » que si au moins une source
+    // env/proc a fourni une observation ; un repli uname(2) est enregistré
+    // séparément sous uname-hostname (utilisée/désactivée/illisible).
+    let fields = [
+        ("user", &info.user),
+        ("hostname", &info.hostname),
+        ("shell", &info.shell),
+        ("terminal_type", &info.terminal_type),
+        ("tty_path", &info.tty_path),
+    ];
+    let mut observed_sources = Vec::new();
+    for (name, field) in fields {
+        if field.state != FieldState::Unknown
+            && !field.provenance.source.starts_with("syscall:uname")
+        {
+            observed_sources.push(format!("{name}={}", field.provenance.source));
+        }
     }
+    let env_state = if observed_sources.is_empty() {
+        ProbeState::Unreadable
+    } else {
+        ProbeState::Used
+    };
+    let env_detail = if observed_sources.is_empty() {
+        "aucune source env/proc exploitable (user/hostname/shell/terminal_type/tty_path inconnus)"
+            .to_string()
+    } else {
+        format!("sources observées: {}", observed_sources.join(", "))
+    };
+    probes.record(PROBE_ENV_CONTEXT, env_state, env_detail);
+
+    if let Some(outcome) = uname_hostname {
+        let (state, detail) = match outcome {
+            CallOutcome::Value(_) => (
+                ProbeState::Used,
+                "repli syscall:uname(2) nodename utilisé après hostname procfs/env absent"
+                    .to_string(),
+            ),
+            CallOutcome::Disabled => (
+                ProbeState::Disabled,
+                "repli syscall:uname(2) désactivé par garde ABI (Linux 64-bit aarch64/x86_64 requis; bionic/Termux non prouvé)"
+                    .to_string(),
+            ),
+            CallOutcome::Failed => (
+                ProbeState::Unreadable,
+                "repli syscall:uname(2) tenté mais en échec".to_string(),
+            ),
+        };
+        probes.record(PROBE_UNAME_HOSTNAME, state, detail);
+    }
+
+    ContextResult { info, conflicts }
 }
 
-fn collect_hostname(ctx: &Context, conflicts: &mut Vec<Conflict>) -> Field<String> {
+fn collect_hostname(
+    ctx: &Context,
+    conflicts: &mut Vec<Conflict>,
+) -> (Field<String>, Option<CallOutcome<String>>) {
     let proc_path = ctx.roots.proc.join("sys/kernel/hostname");
     let proc_read = read_to_string_trim_meta(&proc_path);
     let proc_truncated = proc_read.as_ref().map(|r| r.truncated).unwrap_or(false);
@@ -82,7 +138,7 @@ fn collect_hostname(ctx: &Context, conflicts: &mut Vec<Conflict>) -> Field<Strin
             if proc_truncated {
                 prov = prov.with_limit(truncation_limit());
             }
-            Field::conflict(Level::Lu.min(Level::Declare), prov)
+            (Field::conflict(Level::Lu.min(Level::Declare), prov), None)
         }
         (Some(p), _) => {
             let mut prov = Provenance::new(
@@ -92,7 +148,7 @@ fn collect_hostname(ctx: &Context, conflicts: &mut Vec<Conflict>) -> Field<Strin
             if proc_truncated {
                 prov = prov.with_limit(truncation_limit());
             }
-            Field::known(p, Level::Lu, prov)
+            (Field::known(p, Level::Lu, prov), None)
         }
         (None, Some(e)) => {
             let mut prov = Provenance::new("env:HOSTNAME", "variable d'environnement HOSTNAME")
@@ -103,11 +159,12 @@ fn collect_hostname(ctx: &Context, conflicts: &mut Vec<Conflict>) -> Field<Strin
                     truncation_limit()
                 ));
             }
-            Field::known(e, Level::Declare, prov)
+            (Field::known(e, Level::Declare, prov), None)
         }
         (None, None) => {
             // Repli syscall uname(2) nodename / gethostname sans sous-processus.
-            if let Some(name) = crate::probe::os::uname_hostname_fallback() {
+            let fallback = crate::probe::os::uname_hostname_fallback(ctx.caps.ffi_uname);
+            if let CallOutcome::Value(ref name) = fallback {
                 let mut prov = Provenance::new(
                     "syscall:uname",
                     "appel système uname(2) nodename (repli procfs/env absent)",
@@ -119,11 +176,15 @@ fn collect_hostname(ctx: &Context, conflicts: &mut Vec<Conflict>) -> Field<Strin
                         truncation_limit()
                     ));
                 }
-                return Field::known(name, Level::Lu, prov);
+                return (Field::known(name.clone(), Level::Lu, prov), Some(fallback));
             }
-            Field::unknown(
-                Provenance::new(proc_path.to_string_lossy(), "lecture hostname")
-                    .with_limit("ni /proc/sys/kernel/hostname ni $HOSTNAME disponibles; repli uname(2) indisponible"),
+            (
+                Field::unknown(
+                    Provenance::new(proc_path.to_string_lossy(), "lecture hostname").with_limit(
+                        "ni /proc/sys/kernel/hostname ni $HOSTNAME disponibles; repli uname(2) indisponible",
+                    ),
+                ),
+                Some(fallback),
             )
         }
     }

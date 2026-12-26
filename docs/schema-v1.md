@@ -14,7 +14,19 @@ les rendus JSON/terminal/AI sont stables (même entrée => même sortie de rendu
 - `envelope` (objet) — reproductibilité
   - `megafetch_version` (string)
   - `schema_version` (number, =1)
-  - `probes` (array d'objets `{name, version}`)
+  - `probes` (array d'objets `{name, version, state, detail}`)
+    - `state` : `"utilisée" | "partielle" | "désactivée" | "illisible"` — état observé de la sonde pendant la collecte.
+      `utilisée` = sonde réellement tentée avec une source exploitable ;
+      `partielle` = sonde tentée avec une source exploitable, mais une capacité gardée ABI est désactivée
+      (cas `procfs-kernel` lisible alors que le repli `uname(2)` est désactivé) ;
+      `désactivée` = non tentée car garde ABI (FFI Linux 64-bit aarch64/x86_64 uniquement) ;
+      `illisible` = tentée mais lecture/appel en échec (ou aucune source exploitable).
+    - `detail` : motif factuel (source lue, repli effectif, garde ABI ou erreur).
+    - L'inventaire décrit les sondes du chemin de collecte avec leur état observé ;
+      les replis conditionnels `uname-kernel` et `uname-hostname` n'apparaissent que
+      s'ils sont tentés ou bloqués par une garde ABI. Aucune sonde n'est annoncée
+      `utilisée` sans tentative observée ; une garde ABI non activée est `désactivée`,
+      une lecture en échec est `illisible`.
   - `measurement_conditions` (array string)
   - `limitations` (array string)
   - `redaction` (objet `{active, mode, allowed_fields[]}`)

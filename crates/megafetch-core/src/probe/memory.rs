@@ -1,17 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use crate::model::{Field, Level, Provenance};
+use crate::model::{Field, Level, ProbeState, Provenance};
 use crate::probe::{
-    read_to_string, read_to_string_meta, read_to_string_trim, truncation_limit, Context,
+    read_to_string, read_to_string_meta, read_to_string_trim, truncation_limit, Context, ProbeLog,
+    PROBE_CGROUP_MEMORY_LIMIT, PROBE_PROCFS_MEMINFO,
 };
 use crate::report::MemoryInfo;
 use std::path::{Path, PathBuf};
 
-pub fn collect(ctx: &Context) -> MemoryInfo {
+pub fn collect(ctx: &Context, probes: &mut ProbeLog) -> MemoryInfo {
     let proc = &ctx.roots.proc;
     let meminfo_path = proc.join("meminfo");
     let meminfo_r = read_to_string_meta(&meminfo_path);
     let meminfo_truncated = meminfo_r.as_ref().map(|r| r.truncated).unwrap_or(false);
+    let meminfo_read_err = meminfo_r.as_ref().err().cloned();
     let meminfo = meminfo_r.map(|r| r.text);
 
     let (total, available, memfree_fallback) = match &meminfo {
@@ -86,7 +88,47 @@ pub fn collect(ctx: &Context) -> MemoryInfo {
         }
     };
 
+    let meminfo_state = if meminfo.is_ok() {
+        ProbeState::Used
+    } else {
+        ProbeState::Unreadable
+    };
+    let meminfo_detail = match &meminfo {
+        Ok(_) => {
+            let mut detail = format!("{} lu", meminfo_path.display());
+            if meminfo_truncated {
+                detail.push_str(" (tronqué)");
+            }
+            if memfree_fallback {
+                detail.push_str("; MemAvailable absent, repli sur MemFree");
+            }
+            detail
+        }
+        Err(_) => format!(
+            "{} illisible: {}",
+            meminfo_path.display(),
+            meminfo_read_err.as_deref().unwrap_or("erreur inconnue")
+        ),
+    };
+    probes.record(PROBE_PROCFS_MEMINFO, meminfo_state, meminfo_detail);
+
     let cg = detect_scope_limit(ctx);
+    let cgroup_state_value = cg.hard_source.value.clone().unwrap_or_default();
+    let cgroup_probe_state = if cgroup_state_value == "state=unreadable" {
+        ProbeState::Unreadable
+    } else {
+        ProbeState::Used
+    };
+    let cgroup_limits = cg.hard_source.provenance.limits.join("; ");
+    let mut cgroup_detail = format!(
+        "{}; {} ({})",
+        cgroup_state_value, cg.hard_source.provenance.source, cg.hard_source.provenance.method
+    );
+    if !cgroup_limits.is_empty() {
+        cgroup_detail.push_str("; ");
+        cgroup_detail.push_str(&cgroup_limits);
+    }
+    probes.record(PROBE_CGROUP_MEMORY_LIMIT, cgroup_probe_state, cgroup_detail);
 
     MemoryInfo {
         total_kib: total_field,
