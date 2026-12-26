@@ -157,7 +157,7 @@ fn detect_arch(ctx: &Context, uname_machine: Option<String>) -> Field<String> {
                         "lecture bornée (64 octets) en-tête ELF e_machine",
                     )
                     .with_limit(
-                        "architecture du binaire courant, pas forcément celle du noyau hôte",
+                        "architecture du binaire MegaFetch courant lue dans son en-tête ELF, pas forcément celle du noyau hôte (aucune déduction directe de l'architecture noyau)",
                     ),
                 );
             }
@@ -192,30 +192,34 @@ fn arch_from_elf(bytes: &[u8]) -> Option<String> {
     if &bytes[0..4] != b"\x7fELF" {
         return None;
     }
-    let class = bytes[4]; // 1=32, 2=64
-    let data = bytes[5]; // 1=LE, 2=BE
-    let e_machine_off = 18usize;
-    if bytes.len() < e_machine_off + 2 {
+    let class = bytes[4]; // EI_CLASS: 1=ELF32, 2=ELF64
+    let data = bytes[5]; // EI_DATA: 1=LE, 2=BE
+    if !matches!(class, 1 | 2) || !matches!(data, 1 | 2) {
         return None;
     }
+    let e_machine_off = 18usize;
     let e_machine = match data {
         1 => u16::from_le_bytes([bytes[e_machine_off], bytes[e_machine_off + 1]]),
         2 => u16::from_be_bytes([bytes[e_machine_off], bytes[e_machine_off + 1]]),
         _ => return None,
     };
-    let name = match e_machine {
-        3 => "i386",
-        40 => "arm",
-        62 => "x86_64",
-        183 => "aarch64",
-        243 => "riscv64",
-        20 => "powerpc64",
-        21 => "powerpc64le",
-        22 => "s390x",
-        8 => "mips",
+    let name = match (e_machine, class, data) {
+        (3, 1, _) => "i386",
+        (40, 1, _) => "arm",
+        (62, 2, _) => "x86_64",
+        (183, 2, _) => "aarch64",
+        (243, 1, _) => "riscv32",
+        (243, 2, _) => "riscv64",
+        (20, 1, _) => "powerpc",
+        (21, 2, 1) => "powerpc64le",
+        (21, 2, 2) => "powerpc64",
+        (22, 2, _) => "s390x",
+        (8, 1, 1) => "mipsel",
+        (8, 1, 2) => "mips",
+        (8, 2, 1) => "mips64el",
+        (8, 2, 2) => "mips64",
         _ => return None,
     };
-    let _ = class; // informative only
     Some(name.to_string())
 }
 
@@ -354,5 +358,53 @@ mod tests {
         b[18] = 62;
         b[19] = 0;
         assert_eq!(arch_from_elf(&b).as_deref(), Some("x86_64"));
+    }
+
+    fn elf_header(class: u8, data: u8, machine: u16) -> Vec<u8> {
+        let mut b = vec![0u8; 64];
+        b[0..4].copy_from_slice(b"\x7fELF");
+        b[4] = class;
+        b[5] = data;
+        let m = if data == 2 {
+            machine.to_be_bytes()
+        } else {
+            machine.to_le_bytes()
+        };
+        b[18] = m[0];
+        b[19] = m[1];
+        b
+    }
+
+    #[test]
+    fn elf_machine_uses_class_endianness_and_correct_ppc() {
+        assert_eq!(
+            arch_from_elf(&elf_header(2, 1, 21)).as_deref(),
+            Some("powerpc64le")
+        );
+        assert_eq!(
+            arch_from_elf(&elf_header(2, 2, 21)).as_deref(),
+            Some("powerpc64")
+        );
+        assert_eq!(
+            arch_from_elf(&elf_header(1, 2, 20)).as_deref(),
+            Some("powerpc")
+        );
+        assert_eq!(
+            arch_from_elf(&elf_header(1, 1, 8)).as_deref(),
+            Some("mipsel")
+        );
+        assert_eq!(
+            arch_from_elf(&elf_header(2, 2, 22)).as_deref(),
+            Some("s390x")
+        );
+        assert_eq!(
+            arch_from_elf(&elf_header(1, 1, 243)).as_deref(),
+            Some("riscv32")
+        );
+        // Classe incohérente ou invalide, endianness invalide : refusées.
+        assert_eq!(arch_from_elf(&elf_header(2, 1, 40)), None);
+        assert_eq!(arch_from_elf(&elf_header(1, 1, 62)), None);
+        assert_eq!(arch_from_elf(&elf_header(3, 1, 62)), None);
+        assert_eq!(arch_from_elf(&elf_header(2, 3, 62)), None);
     }
 }

@@ -9,8 +9,8 @@ pub fn collect(ctx: &Context) -> UptimeInfo {
     match read_to_string_meta(&path) {
         Ok(rt) => {
             let first = rt.text.split_whitespace().next().unwrap_or("");
-            match first.parse::<f64>() {
-                Ok(secs) if secs.is_finite() && secs >= 0.0 => {
+            match parse_uptime_seconds(first) {
+                Some(secs) => {
                     let mut p = Provenance::new(
                         path.to_string_lossy(),
                         "lecture /proc/uptime (premier champ, secondes)",
@@ -19,12 +19,14 @@ pub fn collect(ctx: &Context) -> UptimeInfo {
                         p = p.with_limit(truncation_limit());
                     }
                     UptimeInfo {
-                        seconds: Field::known(secs as u64, Level::Lu, p),
+                        seconds: Field::known(secs, Level::Lu, p),
                     }
                 }
-                _ => {
+                None => {
                     let mut p = Provenance::new(path.to_string_lossy(), "lecture /proc/uptime")
-                        .with_limit("format inattendu");
+                        .with_limit(
+                            "format inattendu (secondes décimales non négatives attendues, sans notation scientifique; jamais saturé en u64::MAX)",
+                        );
                     if rt.truncated {
                         p = p.with_limit(truncation_limit());
                     }
@@ -40,4 +42,23 @@ pub fn collect(ctx: &Context) -> UptimeInfo {
             ),
         },
     }
+}
+
+/// Parse la partie entière décimale du premier champ de `/proc/uptime`.
+/// Refuse la notation scientifique, les signes et tout dépassement de `u64`
+/// (aucune saturation silencieuse en `u64::MAX`).
+fn parse_uptime_seconds(token: &str) -> Option<u64> {
+    let (integer, fraction) = match token.split_once('.') {
+        Some((i, f)) => (i, Some(f)),
+        None => (token, None),
+    };
+    if integer.is_empty() || !integer.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    if let Some(f) = fraction {
+        if f.is_empty() || !f.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+    }
+    integer.parse::<u64>().ok()
 }

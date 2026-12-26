@@ -1395,3 +1395,257 @@ fn micro_soft_unreadable_keeps_missing_ancestors() {
         "ancêtres manquants perdus: {limits}"
     );
 }
+
+// ---------------------------------------------------------------------------
+// Lot M-C (M-05) — robustesse des parseurs
+// ---------------------------------------------------------------------------
+
+#[test]
+fn m05_uptime_scientific_notation_never_saturates_u64_max() {
+    // 1e300 : jamais de saturation silencieuse en u64::MAX LU.
+    let (_root, ctx) = base_fixture("m05-uptime-exp");
+    write(&ctx.roots.proc.join("uptime"), "1e300 9999.00\n");
+    let r = megafetch_core::collect::collect(&ctx);
+    assert_eq!(r.uptime.seconds.value, None);
+    assert_eq!(
+        r.uptime.seconds.state,
+        megafetch_core::model::FieldState::Unknown
+    );
+    assert_eq!(r.uptime.seconds.level, Level::Inconnu);
+    let limits = r.uptime.seconds.provenance.limits.join(" ");
+    assert!(limits.contains("format inattendu"), "{limits}");
+    assert!(limits.contains("jamais saturé"), "{limits}");
+
+    // Partie entière > u64::MAX : refusée, jamais bornée implicitement.
+    let (_root, ctx) = base_fixture("m05-uptime-overflow");
+    write(
+        &ctx.roots.proc.join("uptime"),
+        "18446744073709551616.00 9999.00\n",
+    );
+    let r = megafetch_core::collect::collect(&ctx);
+    assert_eq!(r.uptime.seconds.value, None);
+    assert_eq!(
+        r.uptime.seconds.state,
+        megafetch_core::model::FieldState::Unknown
+    );
+
+    // Format valide préservé : partie entière décimale, LU.
+    let (_root, ctx) = base_fixture("m05-uptime-valid");
+    write(&ctx.roots.proc.join("uptime"), "1234.56 9999.00\n");
+    let r = megafetch_core::collect::collect(&ctx);
+    assert_eq!(r.uptime.seconds.value, Some(1234));
+    assert_eq!(r.uptime.seconds.level, Level::Lu);
+}
+
+#[test]
+fn m05_cpuset_overlaps_deduplicated_and_separators_rejected() {
+    // Chevauchement : "0-3,2-5" = 6 CPU uniques.
+    let (_root, ctx) = base_fixture("m05-cpuset-overlap");
+    let mut cpuinfo = String::new();
+    for i in 0..8 {
+        cpuinfo.push_str(&format!("processor\t: {i}\nmodel name\t: Test CPU\n\n"));
+    }
+    write(&ctx.roots.proc.join("cpuinfo"), &cpuinfo);
+    write(
+        &ctx.roots.proc.join("self/status"),
+        "Name:\tmegafetch\nUid:\t1000\t1000\t1000\t1000\nPPid:\t1\nTracerPid:\t0\nCpus_allowed_list:\t0-3,2-5\n",
+    );
+    let r = megafetch_core::collect::collect(&ctx);
+    assert_eq!(r.cpu.affinity_allowed_count.value, Some(6));
+    assert_eq!(r.cpu.affinity_allowed_count.level, Level::Lu);
+
+    // Séparateurs seuls : rejetés, jamais un compte de 0.
+    let (_root, ctx) = base_fixture("m05-cpuset-separators");
+    write(
+        &ctx.roots.proc.join("self/status"),
+        "Name:\tmegafetch\nUid:\t1000\t1000\t1000\t1000\nPPid:\t1\nTracerPid:\t0\nCpus_allowed_list:\t , \n",
+    );
+    let r = megafetch_core::collect::collect(&ctx);
+    assert_eq!(r.cpu.affinity_allowed_count.value, None);
+    assert_ne!(r.cpu.affinity_allowed_count.value, Some(0));
+    assert_eq!(
+        r.cpu.affinity_allowed_count.state,
+        megafetch_core::model::FieldState::Unknown
+    );
+    let limits = r.cpu.affinity_allowed_count.provenance.limits.join(" ");
+    assert!(
+        limits.contains("affinité non lisible ou invalide"),
+        "{limits}"
+    );
+}
+
+#[test]
+fn m05_cpu_affinity_fallback_unknown_never_cpuinfo_count() {
+    let (_root, ctx) = base_fixture("m05-affinity-fallback");
+    // Status sans Cpus_allowed_list ; cpuinfo expose 4 processeurs.
+    write(
+        &ctx.roots.proc.join("self/status"),
+        "Name:\tmegafetch\nUid:\t1000\t1000\t1000\t1000\nPPid:\t1\nTracerPid:\t0\n",
+    );
+    let r = megafetch_core::collect::collect(&ctx);
+    assert_eq!(r.cpu.affinity_allowed_count.value, None);
+    assert_eq!(
+        r.cpu.affinity_allowed_count.state,
+        megafetch_core::model::FieldState::Unknown
+    );
+    assert_eq!(r.cpu.affinity_allowed_count.level, Level::Inconnu);
+    let limits = r.cpu.affinity_allowed_count.provenance.limits.join(" ");
+    assert!(limits.contains("cpuinfo=4"), "{limits}");
+    assert!(limits.contains("non publié"), "{limits}");
+    assert!(
+        !r.conflicts
+            .iter()
+            .any(|c| c.field == "cpu.affinity_allowed_count"),
+        "pas de conflit inventé: {:?}",
+        r.conflicts
+    );
+}
+
+#[test]
+fn m05_meminfo_wrong_or_missing_unit_is_never_kib() {
+    // "8 MB" n'est pas 8 KiB ; l'unité kB est requise.
+    let (_root, ctx) = base_fixture("m05-meminfo-unit");
+    write(
+        &ctx.roots.proc.join("meminfo"),
+        "MemTotal: 8 MB\nMemAvailable: 4 MB\nMemFree: 2 kB\n",
+    );
+    let r = megafetch_core::collect::collect(&ctx);
+    assert_eq!(r.memory.total_kib.value, None);
+    assert_eq!(
+        r.memory.total_kib.state,
+        megafetch_core::model::FieldState::Unknown
+    );
+    let limits = r.memory.total_kib.provenance.limits.join(" ");
+    assert!(limits.contains("kB"), "{limits}");
+    // MemAvailable invalide (MB) => repli MemFree valide en kB seulement.
+    assert_eq!(r.memory.available_kib.value, Some(2));
+    assert!(r.memory.available_kib.provenance.method.contains("MemFree"));
+    assert!(r
+        .memory
+        .available_kib
+        .provenance
+        .limits
+        .iter()
+        .any(|l| l.contains("repli")));
+
+    // Valeurs valides en kB préservées.
+    let (_root, ctx) = base_fixture("m05-meminfo-valid");
+    write(
+        &ctx.roots.proc.join("meminfo"),
+        "MemTotal: 8 kB\nMemAvailable: 4 kB\n",
+    );
+    let r = megafetch_core::collect::collect(&ctx);
+    assert_eq!(r.memory.total_kib.value, Some(8));
+    assert_eq!(r.memory.available_kib.value, Some(4));
+}
+
+#[test]
+fn m05_os_release_quoting_and_empty_key() {
+    let content = r#"=vide
+   =aussi_vide
+PRETTY_NAME="Test \"Quoted\" \\ \$ \` OS"
+NAME='Single \ Literal'
+ID=testos
+VERSION_ID="1.0"
+BROKEN="unterminated
+"#;
+    let map = megafetch_core::probe::parse_os_release(content);
+    assert!(!map.contains_key(""), "clé vide acceptée: {map:?}");
+    assert!(!map.contains_key("   "), "clé blanche acceptée: {map:?}");
+    assert!(!map.contains_key("BROKEN"), "guillemet non fermé accepté");
+    assert_eq!(
+        map.get("PRETTY_NAME").map(String::as_str),
+        Some(r#"Test "Quoted" \ $ ` OS"#)
+    );
+    assert_eq!(
+        map.get("NAME").map(String::as_str),
+        Some(r#"Single \ Literal"#)
+    );
+    assert_eq!(map.get("ID").map(String::as_str), Some("testos"));
+    assert_eq!(map.get("VERSION_ID").map(String::as_str), Some("1.0"));
+
+    let (_root, ctx) = base_fixture("m05-os-release");
+    write(&ctx.roots.etc.join("os-release"), content);
+    let r = megafetch_core::collect::collect(&ctx);
+    assert_eq!(
+        r.system.os_name.value.as_deref(),
+        Some(r#"Test "Quoted" \ $ ` OS"#)
+    );
+    assert_eq!(r.system.os_id.value.as_deref(), Some("testos"));
+    assert_eq!(r.system.os_id.level, Level::Lu);
+}
+
+fn set_elf_header(ctx: &Context, class: u8, data: u8, machine: u16) {
+    let mut elf = vec![0u8; 64];
+    elf[0..4].copy_from_slice(b"\x7fELF");
+    elf[4] = class;
+    elf[5] = data;
+    let m = if data == 2 {
+        machine.to_be_bytes()
+    } else {
+        machine.to_le_bytes()
+    };
+    elf[18] = m[0];
+    elf[19] = m[1];
+    fs::write(ctx.roots.proc.join("self/exe"), &elf).unwrap();
+}
+
+#[test]
+fn m05_elf_class_endianness_and_ppc_mapping() {
+    let cases: [(u8, u8, u16, &str); 6] = [
+        (1, 2, 20, "powerpc"),     // EM_PPC = 32 bits
+        (2, 1, 21, "powerpc64le"), // EM_PPC64 little-endian
+        (2, 2, 21, "powerpc64"),   // EM_PPC64 big-endian
+        (1, 1, 8, "mipsel"),       // EM_MIPS 32 LE
+        (2, 2, 8, "mips64"),       // EM_MIPS 64 BE
+        (2, 1, 183, "aarch64"),    // EM_AARCH64 64 LE
+    ];
+    for (class, data, machine, expected) in cases {
+        let (_root, ctx) = base_fixture(&format!("m05-elf-{class}-{data}-{machine}"));
+        set_elf_header(&ctx, class, data, machine);
+        let r = megafetch_core::collect::collect(&ctx);
+        assert_eq!(
+            r.kernel.architecture.value.as_deref(),
+            Some(expected),
+            "class={class} data={data} machine={machine}"
+        );
+        assert!(r
+            .kernel
+            .architecture
+            .provenance
+            .source
+            .ends_with("self/exe"));
+    }
+
+    // Classe incohérente ou invalide : l'en-tête n'est pas exploité, repli explicite.
+    for (class, data, machine) in [(3, 1, 62), (2, 1, 40), (1, 1, 62)] {
+        let (_root, ctx) = base_fixture(&format!("m05-elf-invalid-{class}-{data}-{machine}"));
+        set_elf_header(&ctx, class, data, machine);
+        let r = megafetch_core::collect::collect(&ctx);
+        assert!(
+            r.kernel
+                .architecture
+                .provenance
+                .source
+                .starts_with("compile-time"),
+            "repli attendu hors ELF invalide, source={}",
+            r.kernel.architecture.provenance.source
+        );
+    }
+}
+
+#[test]
+fn m05_elf_kernel_arch_not_claimed_without_explicit_limit() {
+    let (_root, ctx) = base_fixture("m05-elf-limit");
+    set_elf_header(&ctx, 2, 1, 62);
+    let r = megafetch_core::collect::collect(&ctx);
+    assert_eq!(r.kernel.architecture.value.as_deref(), Some("x86_64"));
+    assert_eq!(r.kernel.architecture.level, Level::Lu);
+    let limits = r.kernel.architecture.provenance.limits.join(" ");
+    assert!(limits.contains("binaire"), "{limits}");
+    assert!(limits.contains("noyau hôte"), "{limits}");
+    assert!(
+        limits.contains("pas forcément") || limits.contains("aucune déduction"),
+        "{limits}"
+    );
+}

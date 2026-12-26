@@ -177,32 +177,59 @@ fn parse_status_field(content: &str, key: &str) -> Option<String> {
     None
 }
 
+/// Indice CPU décimal non signé (refuse `+`, `-`, espaces internes et vide).
+fn parse_cpu_index(raw: &str) -> Option<u32> {
+    let s = raw.trim();
+    if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    s.parse::<u32>().ok()
+}
+
 fn count_cpuset(list: &str) -> Option<u32> {
     // format like "0-7", "0,2,4", "0-3,8-11"
-    let mut total: u32 = 0;
     let s = list.trim();
     if s.is_empty() {
         return None;
     }
+    let mut ranges: Vec<(u32, u32)> = Vec::new();
     for part in s.split(',') {
         let part = part.trim();
         if part.is_empty() {
-            continue;
+            // Séparateurs seuls / virgule vide : entrée invalide, jamais 0.
+            return None;
         }
         if let Some((a, b)) = part.split_once('-') {
-            let start: u32 = a.trim().parse().ok()?;
-            let end: u32 = b.trim().parse().ok()?;
+            let start = parse_cpu_index(a)?;
+            let end = parse_cpu_index(b)?;
             if end < start {
                 return None;
             }
-            let span = end.checked_sub(start)?.checked_add(1)?;
-            total = total.checked_add(span)?;
+            ranges.push((start, end));
         } else {
-            let _: u32 = part.parse().ok()?;
-            total = total.checked_add(1)?;
+            let cpu = parse_cpu_index(part)?;
+            ranges.push((cpu, cpu));
         }
     }
-    Some(total)
+    if ranges.is_empty() {
+        return None;
+    }
+    ranges.sort_unstable();
+    let mut total: u64 = 0;
+    let (mut cur_start, mut cur_end) = ranges[0];
+    for &(start, end) in &ranges[1..] {
+        if start <= cur_end.saturating_add(1) {
+            if end > cur_end {
+                cur_end = end;
+            }
+        } else {
+            total += u64::from(cur_end - cur_start) + 1;
+            cur_start = start;
+            cur_end = end;
+        }
+    }
+    total += u64::from(cur_end - cur_start) + 1;
+    u32::try_from(total).ok()
 }
 
 fn resolve_cores(
@@ -238,14 +265,14 @@ fn resolve_cores(
             (Field::known(a, Level::Lu, p), conflicts)
         }
         (Some(c), None) => (
-            Field::known(
-                c,
-                Level::Lu,
+            Field::unknown(
                 Provenance::new(
-                    cpuinfo_source,
-                    "comptage des entrées processor dans /proc/cpuinfo",
+                    status_source,
+                    "comptage Cpus_allowed_list (affinité du processus courant)",
                 )
-                .with_limit("affinité non lisible; comptage cpuinfo uniquement"),
+                .with_limit(format!(
+                    "affinité non lisible ou invalide; compte cpuinfo={c} non publié sous affinity_allowed_count (périmètre système visible différent de l'affinité du processus)"
+                )),
             ),
             conflicts,
         ),
@@ -268,6 +295,17 @@ mod tests {
         assert_eq!(count_cpuset("0,2,4"), Some(3));
         assert_eq!(count_cpuset("0-3,8-11"), Some(8));
         assert_eq!(count_cpuset("2"), Some(1));
+        // M-05 : chevauchements dédupliqués, séparateurs seuls rejetés.
+        assert_eq!(count_cpuset("0-3,2-5"), Some(6));
+        assert_eq!(count_cpuset("2,2,1-3"), Some(3));
+        assert_eq!(count_cpuset("0-3,4-5"), Some(6));
+        assert_eq!(count_cpuset(" , "), None);
+        assert_eq!(count_cpuset(","), None);
+        assert_eq!(count_cpuset("0-3,"), None);
+        assert_eq!(count_cpuset("0-3,,5"), None);
+        assert_eq!(count_cpuset(""), None);
+        assert_eq!(count_cpuset("+1"), None);
+        assert_eq!(count_cpuset("0-3,-1"), None);
     }
     #[test]
     fn parse_model() {
@@ -303,5 +341,18 @@ mod tests {
         );
         assert!(limits.contains("10"), "doit mentionner cpuinfo: {limits}");
         assert!(limits.contains("1"), "doit mentionner affinité: {limits}");
+    }
+
+    #[test]
+    fn cpuinfo_count_is_not_published_as_affinity_when_affinity_missing() {
+        let (field, conflicts) =
+            resolve_cores(Some(4), "/proc/cpuinfo", None, None, "/proc/self/status");
+        assert!(conflicts.is_empty());
+        assert_eq!(field.value, None);
+        assert_eq!(field.state, crate::model::FieldState::Unknown);
+        assert_eq!(field.level, Level::Inconnu);
+        let limits = field.provenance.limits.join(" ");
+        assert!(limits.contains("cpuinfo=4"), "{limits}");
+        assert!(limits.contains("non publié"), "{limits}");
     }
 }

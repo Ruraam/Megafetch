@@ -224,18 +224,101 @@ pub fn parse_os_release(content: &str) -> BTreeMap<String, String> {
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        if let Some((k, v)) = line.split_once('=') {
-            let v = v.trim();
-            let v = v
-                .strip_prefix('"')
-                .and_then(|x| x.strip_suffix('"'))
-                .unwrap_or(v);
-            let v = v
-                .strip_prefix('\'')
-                .and_then(|x| x.strip_suffix('\''))
-                .unwrap_or(v);
-            out.insert(k.trim().to_string(), v.to_string());
+        let (key, raw_value) = match line.split_once('=') {
+            Some((k, v)) => (k.trim(), v),
+            None => continue,
+        };
+        if !is_valid_os_release_key(key) {
+            continue;
+        }
+        if let Some(value) = parse_os_release_value(raw_value) {
+            out.insert(key.to_string(), value);
         }
     }
     out
+}
+
+/// Clé d'affectation shell/os-release : identifiant non vide `[A-Za-z_][A-Za-z0-9_]*`.
+fn is_valid_os_release_key(key: &str) -> bool {
+    let mut chars = key.chars();
+    match chars.next() {
+        Some(c) if c.is_ascii_alphabetic() || c == '_' => {}
+        _ => return false,
+    }
+    chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// Valeur os-release entre guillemets simples/doubles ou nue, avec les échappements
+/// shell dans les guillemets doubles (`\"`, `\\`, `\$`, ``\` ``). Retourne `None`
+/// pour une valeur mal formée (guillemet non fermé, espace nue, etc.).
+fn parse_os_release_value(raw: &str) -> Option<String> {
+    let s = raw.trim();
+    let chars: Vec<char> = s.chars().collect();
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0usize;
+    while i < chars.len() {
+        let c = chars[i];
+        i += 1;
+        match c {
+            '"' => {
+                let mut closed = false;
+                while i < chars.len() {
+                    let c = chars[i];
+                    i += 1;
+                    match c {
+                        '\\' => {
+                            if i >= chars.len() {
+                                return None;
+                            }
+                            let escaped = chars[i];
+                            i += 1;
+                            match escaped {
+                                '"' => out.push('"'),
+                                '\\' => out.push('\\'),
+                                '$' => out.push('$'),
+                                '`' => out.push('`'),
+                                other => {
+                                    out.push('\\');
+                                    out.push(other);
+                                }
+                            }
+                        }
+                        '"' => {
+                            closed = true;
+                            break;
+                        }
+                        other => out.push(other),
+                    }
+                }
+                if !closed {
+                    return None;
+                }
+            }
+            '\'' => {
+                let mut closed = false;
+                while i < chars.len() {
+                    let c = chars[i];
+                    i += 1;
+                    if c == '\'' {
+                        closed = true;
+                        break;
+                    }
+                    out.push(c);
+                }
+                if !closed {
+                    return None;
+                }
+            }
+            '\\' => {
+                if i >= chars.len() {
+                    return None;
+                }
+                out.push(chars[i]);
+                i += 1;
+            }
+            c if c.is_whitespace() => return None,
+            other => out.push(other),
+        }
+    }
+    Some(out)
 }

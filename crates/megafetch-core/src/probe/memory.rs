@@ -38,17 +38,14 @@ pub fn collect(ctx: &Context) -> MemoryInfo {
             Field::known(v, Level::Lu, p)
         }
         None => {
-            let mut p = Provenance::new(
-                meminfo_path.to_string_lossy(),
-                "lecture /proc/meminfo MemTotal",
-            )
-            .with_limit(
-                meminfo
-                    .as_ref()
-                    .err()
-                    .cloned()
-                    .unwrap_or_else(|| "champ absent".into()),
-            );
+            let mut p =
+                Provenance::new(
+                    meminfo_path.to_string_lossy(),
+                    "lecture /proc/meminfo MemTotal",
+                )
+                .with_limit(meminfo.as_ref().err().cloned().unwrap_or_else(|| {
+                    "champ absent ou invalide (valeur + unité kB attendue)".into()
+                }));
             if meminfo_truncated {
                 p = p.with_limit(truncation_limit());
             }
@@ -74,17 +71,14 @@ pub fn collect(ctx: &Context) -> MemoryInfo {
             Field::known(v, Level::Lu, p)
         }
         None => {
-            let mut p = Provenance::new(
-                meminfo_path.to_string_lossy(),
-                "lecture /proc/meminfo MemAvailable/MemFree",
-            )
-            .with_limit(
-                meminfo
-                    .as_ref()
-                    .err()
-                    .cloned()
-                    .unwrap_or_else(|| "champ absent".into()),
-            );
+            let mut p =
+                Provenance::new(
+                    meminfo_path.to_string_lossy(),
+                    "lecture /proc/meminfo MemAvailable/MemFree",
+                )
+                .with_limit(meminfo.as_ref().err().cloned().unwrap_or_else(|| {
+                    "champ absent ou invalide (valeur + unité kB attendue)".into()
+                }));
             if meminfo_truncated {
                 p = p.with_limit(truncation_limit());
             }
@@ -108,13 +102,15 @@ fn parse_meminfo_kib(content: &str, key: &str) -> Option<u64> {
     let prefix = format!("{}:", key);
     for line in content.lines() {
         if let Some(rest) = line.strip_prefix(&prefix) {
-            let parts: Vec<&str> = rest.split_whitespace().collect();
-            if parts.is_empty() {
+            let mut parts = rest.split_whitespace();
+            let val = parts.next()?;
+            let unit = parts.next()?;
+            // /proc/meminfo exprime les valeurs en kB ; une autre unité
+            // ("MB", absence d'unité, ...) ne doit jamais être lue comme des KiB.
+            if unit != "kB" || parts.next().is_some() {
                 return None;
             }
-            let val: u64 = parts[0].parse().ok()?;
-            // usually kB
-            return Some(val);
+            return val.parse::<u64>().ok();
         }
     }
     None
@@ -572,5 +568,20 @@ mod tests {
         assert!(dirs.iter().all(|d| d.starts_with("/sys/fs/cgroup")));
         assert!(dirs.contains(&PathBuf::from("/sys/fs/cgroup")));
         assert!(dirs.contains(&PathBuf::from("/sys/fs/cgroup/a/b")));
+    }
+
+    #[test]
+    fn meminfo_requires_kb_unit() {
+        assert_eq!(
+            parse_meminfo_kib("MemTotal:       8000000 kB\n", "MemTotal"),
+            Some(8000000)
+        );
+        assert_eq!(parse_meminfo_kib("MemTotal: 8 MB\n", "MemTotal"), None);
+        assert_eq!(parse_meminfo_kib("MemTotal: 8\n", "MemTotal"), None);
+        assert_eq!(
+            parse_meminfo_kib("MemTotal: 8 kB extra\n", "MemTotal"),
+            None
+        );
+        assert_eq!(parse_meminfo_kib("MemTotal: 8 kB\n", "MemAvailable"), None);
     }
 }
