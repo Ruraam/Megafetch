@@ -1,64 +1,62 @@
 # MegaFetch
 
-**Toutes les couches. Aucun chiffre inventé.**
-**M**esuré · **E**mpilé · **G**aranti · **A**gent-ready
+*English | [Français](README.fr.md)*
 
-MegaFetch est un **explorateur stratigraphique de systèmes** : il montre les couches
-réelles d'une machine — hôte, noyau, environnements imbriqués (PRoot, UML, Termux,
-conteneurs, VM), shell, terminal — sous forme de graphe prouvé, avec la provenance
-de chaque information affichée.
+**Every layer. No invented numbers.**
+**M**easured · **S**tacked · **G**uaranteed · **A**gent-ready
 
-Ce n'est pas un fetch de plus :
+MegaFetch is a **stratigraphic system explorer**. It maps the real layers of a machine
+— host, kernel, nested environments (PRoot, UML, Termux, containers, VMs), shell,
+terminal — as a proven graph, with provenance attached to every reported field.
 
-- **Stratigraphie** : les couches et leurs relations, prouvées, pas devinées ;
-  ce qui est inaccessible depuis le processus courant reste explicitement inconnu.
-- **Provenance** : chaque champ porte son niveau — `MESURÉ`, `LU`, `DÉCLARÉ`,
-  `INCONNU` — sa source, sa méthode et ses limites.
-- **Contradictions affichées**, jamais arbitrées en silence.
-- **Autosobriété** : MegaFetch se mesure lui-même (temps, sous-processus, mémoire)
-  et affiche son propre coût. Collecte standard sans aucun sous-processus.
-- **Agent-ready** : JSON versionné, contexte borné pour agents IA, et `--redact`
-  en liste d'autorisation pour partager sans fuiter.
+Not another fetch:
 
-## État
+- **Stratigraphy**: layers and relationships are proven, not guessed. What the
+  current process cannot observe stays explicitly unknown.
+- **Provenance**: every field carries a level — `MESURÉ` (measured), `LU` (read),
+  `DÉCLARÉ` (declared), `INCONNU` (unknown) — plus its source, method, and limits.
+- **Contradictions are shown**, never silently arbitrated.
+- **Self-sobriety**: MegaFetch measures its own cost (time, subprocesses, memory)
+  and reports it. Standard collection uses zero subprocesses.
+- **Agent-ready**: versioned JSON, bounded AI context (`--ai --budget`), and
+  fail-closed allowlist redaction (`--redact`).
 
-**Porte 0 gelée le 2026-12-23.** Concept, architecture et séquencement figés dans
-[docs/porte-0.md](docs/porte-0.md).
+## Status
 
-**Lot 1 (cœur stratigraphique) livré pour v0.1.0.** Le code lot 1 implémente : sondes
-`/proc`/`/sys`/env/`statvfs` (0 sous-processus en collecte standard), modèle à
-provenance (`MESURÉ/LU/DÉCLARÉ/INCONNU`) avec état explicite `connu/inconnu/conflit`,
-graphe stratigraphique multi-couches, conflits explicites, frontière de visibilité,
-autosobriété, rendus terminal/JSON/`--ai --budget`, `--redact` allowlist fail-closed.
+**Gate 0 frozen on 2026-12-23.** Concept, architecture, and sequencing are fixed in
+[docs/porte-0.md](docs/porte-0.md) (French).
 
-**Périmètre plateformes (lot 1, qualification ciblée)** : Linux GNU x86_64 et aarch64
-(garde ABI gnu). Observé en qualification ciblée sur Debian x86_64 (i7-860) et Debian
-sous PRoot/Termux (S24+). **Termux natif (Bionic) n'est pas supporté par le lot 1** :
-sur cibles non qualifiées (musl/bionic/Termux natif), les FFI `statvfs`/`uname` sont
-désactivées par garde ABI et les champs concernés restent `INCONNU` avec raison explicite,
-sans activation par analogie. **UML/PRoot** : observés en qualification ciblée, non
-qualifiés comme support garanti ; la frontière de visibilité reste explicite.
+**Lot 1 (stratigraphic core) delivered for v0.1.0.** Lot 1 implements `/proc`/`/sys`/env/`statvfs`
+probes (0 subprocesses in standard collection), a provenance model (`MESURÉ/LU/DÉCLARÉ/INCONNU`)
+with explicit state (`known/unknown/conflict`), a multi-layer stratigraphic graph, explicit conflicts,
+a visibility boundary, self-sobriety, terminal/JSON/`--ai --budget` output, and fail-closed
+allowlist `--redact`.
 
-Schéma JSON : [docs/schema-v1.md](docs/schema-v1.md). Qualification/limites :
-[docs/lot1-bis-qualification.md](docs/lot1-bis-qualification.md) et
+**Platform scope (lot 1, targeted qualification):** Linux GNU x86_64 and aarch64 (gnu ABI guard).
+Observed in targeted qualification on Debian x86_64 (i7-860) and Debian under PRoot/Termux (S24+).
+**Native Termux (Bionic) is not supported by lot 1:** on unqualified targets (musl/bionic/native Termux),
+`statvfs`/`uname` FFI calls are disabled by ABI guards and affected fields remain `UNKNOWN` with an
+explicit reason (no guessed values, no activation by analogy). **UML/PRoot:** observed in targeted
+qualification, not qualified as guaranteed support; the visibility boundary remains explicit.
+
+JSON schema: [docs/schema-v1.md](docs/schema-v1.md). Qualification/limits:
+[docs/lot1-bis-qualification.md](docs/lot1-bis-qualification.md) and
 [docs/audits-muse/](docs/audits-muse/).
 
-Décisions gelées : Rust stable, zéro dépendance Cargo externe, root jamais requis,
-aucun réseau ni télémétrie. Cibles 5 ms / 1 Mio RSS / 0 sous-processus = cibles
-mesurées sur qualification ciblée, non promises.
+Frozen decisions: stable Rust, zero external Cargo dependencies, root never required,
+no network, no telemetry. Targets (5 ms / 1 MiB RSS / 0 subprocesses) are measured
+goals, not promises.
 
-## Licence
+## Build & usage
 
-GPL-3.0 — voir [LICENSE](LICENSE).
+```sh
+cargo build --release --locked -p megafetch-cli
+./target/release/megafetch
+./target/release/megafetch --json
+./target/release/megafetch --ai --budget 900
+./target/release/megafetch --redact envelope,system.os_name,kernel.name
+```
 
----
+## License
 
-*EN — MegaFetch is a stratigraphic system explorer: it maps the real layers of a
-machine (host, kernel, nested environments such as PRoot, UML, Termux, containers,
-VMs, shell, terminal) as a proven graph, with per-field provenance
-(measured / read / declared / unknown), displayed contradictions, self-measured
-sobriety, and agent-ready JSON. Lot 1 (stratigraphic core) is delivered for v0.1.0.
-Targeted qualification: Linux GNU x86_64/aarch64 (gnu ABI guard); observed on Debian
-x86_64 (i7-860) and Debian under PRoot/Termux (S24+). Native Termux (Bionic), musl,
-and UML/PRoot are not qualified as guaranteed support; unqualified ABI targets are
-kept unknown with explicit reason (no guessed values). GPL-3.0.*
+GPL-3.0 — see [LICENSE](LICENSE).
