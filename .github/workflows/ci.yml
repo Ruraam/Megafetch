@@ -1,0 +1,107 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    name: fmt / clippy / tests / schema
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Rust toolchain (pinned)
+        uses: dtolnay/rust-toolchain@2f23094580934550665656a20a304b836fc9c39b # 1.85.0
+        with:
+          toolchain: "1.85.0"
+          components: rustfmt, clippy
+
+      - name: Format check
+        run: cargo fmt --all -- --check
+
+      - name: Clippy (deny warnings)
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Tests (debug)
+        run: cargo test --workspace --locked
+
+      - name: Tests (release)
+        run: cargo test --workspace --release --locked
+
+      - name: Setup Python (for schema validation)
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+
+      - name: Install JSON Schema validator (pinned, hashes required)
+        run: |
+          python -m pip install --disable-pip-version-check --require-hashes -r /dev/stdin <<'REQ'
+          attrs==26.1.0 \
+              --hash=sha256:c647aa4a12dfbad9333ca4e71fe62ddc36f4e63b2d260a37a8b83d2f043ac309
+          jsonschema-specifications==2025.9.1 \
+              --hash=sha256:98802fee3a11ee76ecaca44429fda8a41bff98b00a0f2838151b113f210cc6fe
+          referencing==0.37.0 \
+              --hash=sha256:381329a9f99628c9069361716891d34ad94af76e461dcb0335825aecc7692231
+          rpds-py==2026.12.2 \
+              --hash=sha256:766949b55603920e450a9f38025af80cedd35d0af0237162067d929efa82aa9f \
+              --hash=sha256:94f02e36e78c3da7d0b2121d5ceb98602c459f3ff73da535482ebf8d1579b60b
+          jsonschema==4.23.0 \
+              --hash=sha256:fbadb6f8b144a8f8cf9f0b89ba94501d143e50411a1278633f56a7acf7fd5566
+          REQ
+
+      - name: Build debug binary for schema validation
+        run: cargo build -p megafetch-cli --locked
+
+      - name: Schema validation - full JSON output
+        run: |
+          set -euo pipefail
+          ./target/debug/megafetch --json > "$RUNNER_TEMP/megafetch-full.json"
+          python ci/validate_schema.py --schema docs/schema-v1.schema.json --document "$RUNNER_TEMP/megafetch-full.json"
+
+      - name: Schema validation - partially redacted output (envelope kept, masked fields absent)
+        run: |
+          set -euo pipefail
+          ./target/debug/megafetch --json --redact envelope,system.os_name,kernel.name > "$RUNNER_TEMP/megafetch-redacted.json"
+          python ci/validate_schema.py --schema docs/schema-v1.schema.json --document "$RUNNER_TEMP/megafetch-redacted.json"
+
+      - name: Schema validation - redaction structural assertions (real output)
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import json, os, sys
+          doc = json.load(open(os.path.join(os.environ['RUNNER_TEMP'], 'megafetch-redacted.json')))
+          errors = []
+          if set(doc.keys()) != {'envelope', 'system', 'kernel'}:
+              errors.append(f"top-level keys: {sorted(doc.keys())}")
+          if set(doc.get('system', {}).keys()) != {'os_name'}:
+              errors.append(f"system keys: {sorted(doc.get('system', {}).keys())}")
+          if set(doc.get('kernel', {}).keys()) != {'name'}:
+              errors.append(f"kernel keys: {sorted(doc.get('kernel', {}).keys())}")
+          red = doc.get('envelope', {}).get('redaction', {})
+          if red.get('active') is not True:
+              errors.append(f"redaction.active: {red.get('active')}")
+          if red.get('allowed_fields') != ['envelope', 'kernel.name', 'system.os_name']:
+              errors.append(f"redaction.allowed_fields: {red.get('allowed_fields')}")
+          if errors:
+              print('REDACTION_ASSERTIONS: FAIL')
+              for e in errors: print(f' - {e}')
+              sys.exit(1)
+          print('REDACTION_ASSERTIONS: OK')
+          PY
+
+      - name: Schema validation - negative test (invalid document rejected)
+        run: |
+          set -euo pipefail
+          python ci/validate_schema.py --schema docs/schema-v1.schema.json --document ci/fixtures/invalid_document.json --expect-invalid
