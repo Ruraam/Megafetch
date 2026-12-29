@@ -180,7 +180,8 @@ fn terminal_control_sequences_are_neutralized() {
     ]);
     let report = megafetch_core::collect::collect(&ctx);
     let rr = megafetch_core::redact::RedactedReport::unredacted(report.clone());
-    let term = megafetch_cli::render::terminal::render(&rr);
+    let term =
+        megafetch_cli::render::terminal::render_with_lang(&rr, megafetch_cli::i18n::Lang::Fr);
     assert!(!term.contains("\x1b[31m"));
     assert!(!term.contains("\x07"));
     assert!(!term.contains("FAKE: injected\nFAKE")); // no injected line break from value
@@ -202,7 +203,8 @@ fn redact_allowlist_in_all_renders() {
     ];
     let rr = megafetch_core::redact::RedactedReport::scrub(&report, &allow);
     let json = megafetch_cli::render::json::render(&rr);
-    let term = megafetch_cli::render::terminal::render(&rr);
+    let term =
+        megafetch_cli::render::terminal::render_with_lang(&rr, megafetch_cli::i18n::Lang::Fr);
     let ai = megafetch_cli::render::ai::render(&rr, 4000);
 
     for out in [&json, &term, &ai] {
@@ -298,7 +300,8 @@ fn redact_no_leak_graph_conflict_provenance() {
     let allow = vec![F::KERNEL_RELEASE.to_string(), F::SOBRIETY.to_string()];
     let rr = megafetch_core::redact::RedactedReport::scrub(&report, &allow);
     let json = megafetch_cli::render::json::render(&rr);
-    let term = megafetch_cli::render::terminal::render(&rr);
+    let term =
+        megafetch_cli::render::terminal::render_with_lang(&rr, megafetch_cli::i18n::Lang::Fr);
     let ai = megafetch_cli::render::ai::render(&rr, 4000);
     for out in [&json, &term, &ai] {
         assert!(!out.contains("SECRET_HOSTNAME"), "hostname leak: {out}");
@@ -334,7 +337,8 @@ fn e04_detections_present_in_all_renders() {
     let report = megafetch_core::collect::collect(&ctx);
     let rr = megafetch_core::redact::RedactedReport::unredacted(report.clone());
     let json = megafetch_cli::render::json::render(&rr);
-    let term = megafetch_cli::render::terminal::render(&rr);
+    let term =
+        megafetch_cli::render::terminal::render_with_lang(&rr, megafetch_cli::i18n::Lang::Fr);
     let ai = megafetch_cli::render::ai::render(&rr, 4000);
     assert!(json.contains("\"detections\""));
     assert!(term.contains("Détections"));
@@ -352,7 +356,8 @@ fn ai_and_terminal_omit_envelope_header_when_envelope_masked() {
     let allow = vec![F::KERNEL_RELEASE.to_string()];
     let rr = megafetch_core::redact::RedactedReport::scrub(&report, &allow);
     let ai = megafetch_cli::render::ai::render(&rr, 4000);
-    let term = megafetch_cli::render::terminal::render(&rr);
+    let term =
+        megafetch_cli::render::terminal::render_with_lang(&rr, megafetch_cli::i18n::Lang::Fr);
     assert!(
         !ai.contains("megafetch schema="),
         "AI header must be omitted when envelope masked: {ai}"
@@ -373,7 +378,8 @@ fn detections_gated_by_detections_field_not_graph() {
     let allow = vec![F::GRAPH.to_string(), F::ENVELOPE.to_string()];
     let rr = megafetch_core::redact::RedactedReport::scrub(&report, &allow);
     let ai = megafetch_cli::render::ai::render(&rr, 4000);
-    let term = megafetch_cli::render::terminal::render(&rr);
+    let term =
+        megafetch_cli::render::terminal::render_with_lang(&rr, megafetch_cli::i18n::Lang::Fr);
     let json = megafetch_cli::render::json::render(&rr);
     assert!(ai.contains("strat="));
     assert!(term.contains("Stratigraphie"));
@@ -389,7 +395,8 @@ fn all_allowlisted_fields_are_rendered_when_allowed() {
     let report = megafetch_core::collect::collect(&ctx);
     let rr = megafetch_core::redact::RedactedReport::unredacted(report);
     let json = megafetch_cli::render::json::render(&rr);
-    let term = megafetch_cli::render::terminal::render(&rr);
+    let term =
+        megafetch_cli::render::terminal::render_with_lang(&rr, megafetch_cli::i18n::Lang::Fr);
     let ai = megafetch_cli::render::ai::render(&rr, 8000);
 
     // JSON: all schema fields present
@@ -506,7 +513,8 @@ fn redaction_notice_present_when_envelope_allowed() {
     let report = megafetch_core::collect::collect(&ctx);
     // allowlist contenant uniquement envelope : redaction active, enveloppe autorisée
     let rr = megafetch_core::redact::RedactedReport::scrub(&report, &[F::ENVELOPE.to_string()]);
-    let term = megafetch_cli::render::terminal::render(&rr);
+    let term =
+        megafetch_cli::render::terminal::render_with_lang(&rr, megafetch_cli::i18n::Lang::Fr);
     let ai = megafetch_cli::render::ai::render(&rr, 4000);
     assert!(
         term.contains("rédaction : active (allowlist fail-closed, 1 champs autorisés)"),
@@ -528,7 +536,8 @@ fn redaction_notice_omitted_when_envelope_masked() {
     // allowlist sans envelope : enveloppe masquée, notice donc masquée
     let rr =
         megafetch_core::redact::RedactedReport::scrub(&report, &[F::KERNEL_RELEASE.to_string()]);
-    let term = megafetch_cli::render::terminal::render(&rr);
+    let term =
+        megafetch_cli::render::terminal::render_with_lang(&rr, megafetch_cli::i18n::Lang::Fr);
     let ai = megafetch_cli::render::ai::render(&rr, 4000);
     assert!(
         !term.contains("redaction: active"),
@@ -549,7 +558,8 @@ fn system_block_opens_for_system_os_id_only() {
     let report = megafetch_core::collect::collect(&ctx);
     // allowlist contenant uniquement system.os_id
     let rr = megafetch_core::redact::RedactedReport::scrub(&report, &[F::SYSTEM_OS_ID.to_string()]);
-    let term = megafetch_cli::render::terminal::render(&rr);
+    let term =
+        megafetch_cli::render::terminal::render_with_lang(&rr, megafetch_cli::i18n::Lang::Fr);
     assert!(term.contains("ID:"), "ID line manquante: {term}");
     assert!(term.contains("testos"), "valeur os_id manquante: {term}");
     // rien d'autre de ce bloc (os_name, os_version absents)
@@ -575,7 +585,8 @@ fn kernel_block_opens_for_kernel_version_only() {
     // allowlist contenant uniquement kernel.version
     let rr =
         megafetch_core::redact::RedactedReport::scrub(&report, &[F::KERNEL_VERSION.to_string()]);
-    let term = megafetch_cli::render::terminal::render(&rr);
+    let term =
+        megafetch_cli::render::terminal::render_with_lang(&rr, megafetch_cli::i18n::Lang::Fr);
     assert!(
         term.contains("Version noyau:"),
         "Version noyau manquante: {term}"
