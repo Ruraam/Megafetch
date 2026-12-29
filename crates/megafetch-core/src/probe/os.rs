@@ -205,7 +205,7 @@ pub fn collect_kernel(ctx: &Context, probes: &mut ProbeLog) -> KernelInfo {
             CallOutcome::Disabled => probes.record(
                 PROBE_UNAME_KERNEL,
                 ProbeState::Disabled,
-                "repli syscall:uname(2) désactivé par garde ABI (Linux 64-bit aarch64/x86_64 requis; bionic/Termux non prouvé)",
+                uname_abi_disabled_detail(),
             ),
             CallOutcome::Failed => probes.record(
                 PROBE_UNAME_KERNEL,
@@ -409,6 +409,7 @@ struct UnameData {
 
 #[cfg(all(
     target_os = "linux",
+    target_env = "gnu",
     target_pointer_width = "64",
     any(target_arch = "aarch64", target_arch = "x86_64")
 ))]
@@ -426,6 +427,7 @@ struct UtsName {
 
 #[cfg(all(
     target_os = "linux",
+    target_env = "gnu",
     target_pointer_width = "64",
     any(target_arch = "aarch64", target_arch = "x86_64")
 ))]
@@ -433,6 +435,12 @@ extern "C" {
     fn uname(buf: *mut UtsName) -> std::os::raw::c_int;
 }
 
+#[cfg(all(
+    target_os = "linux",
+    target_env = "gnu",
+    target_pointer_width = "64",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
 fn cstr_from_buf(buf: &[u8]) -> Option<String> {
     let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
     let s = String::from_utf8_lossy(&buf[..end]).trim().to_string();
@@ -443,11 +451,32 @@ fn cstr_from_buf(buf: &[u8]) -> Option<String> {
     }
 }
 
+fn target_env_label() -> &'static str {
+    if cfg!(target_env = "gnu") {
+        "gnu"
+    } else if cfg!(target_env = "musl") {
+        "musl"
+    } else {
+        "autre"
+    }
+}
+
+fn uname_abi_disabled_detail() -> String {
+    format!(
+        "repli syscall:uname(2) désactivé: garde ABI non satisfaite (requise: linux 64-bit gnu aarch64/x86_64; cible: {}-{}-{}bit-{})",
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        std::mem::size_of::<usize>() * 8,
+        target_env_label(),
+    )
+}
+
 fn uname_syscall(ffi_enabled: bool) -> CallOutcome<UnameData> {
     // Garde ABI stricte (arbitrage Rom: maintien validé sous gardes).
-    // Activé uniquement sur Linux 64-bit aarch64/x86_64. Bionic/Termux non prouvé => repli INCONNU.
+    // Activé uniquement sur Linux 64-bit gnu aarch64/x86_64. musl/bionic/Termux non prouvés => repli INCONNU.
     #[cfg(not(all(
         target_os = "linux",
+        target_env = "gnu",
         target_pointer_width = "64",
         any(target_arch = "aarch64", target_arch = "x86_64")
     )))]
@@ -457,6 +486,7 @@ fn uname_syscall(ffi_enabled: bool) -> CallOutcome<UnameData> {
     }
     #[cfg(all(
         target_os = "linux",
+        target_env = "gnu",
         target_pointer_width = "64",
         any(target_arch = "aarch64", target_arch = "x86_64")
     ))]
@@ -468,9 +498,16 @@ fn uname_syscall(ffi_enabled: bool) -> CallOutcome<UnameData> {
         // But: repli quand /proc/sys/kernel/* est illisible (cas observé en PRoot), sans sous-processus.
         // Alternative sûre: aucune API std; /proc tenté en premier.
         // Périmètre: 1 appel uname(2), buffer local valide, aucune écriture hors buffer.
-        // ABI: struct utsname Linux 6x65 octets sur Linux glibc/musl aarch64/x86_64.
-        //     Bionic/Termux non prouvé = cette branche non activée par analogie (android != linux).
+        // ABI: struct utsname Linux 6x65 octets (UTSNAME_LENGTH=65), ABI noyau Linux.
+        // Layout: 6 champs fixes de 65 octets (sysname,nodename,release,version,machine,domainname).
+        // Garde target_env="gnu" : musl/bionic/Termux non qualifiés (pas de test compilé musl ici) => INCONNU.
+        // Offsets assertés uniquement pour les champs utilisés par ce module.
         const _: () = assert!(std::mem::size_of::<UtsName>() == 390);
+        const _: () = assert!(core::mem::offset_of!(UtsName, sysname) == 0);
+        const _: () = assert!(core::mem::offset_of!(UtsName, nodename) == 65);
+        const _: () = assert!(core::mem::offset_of!(UtsName, release) == 130);
+        const _: () = assert!(core::mem::offset_of!(UtsName, version) == 195);
+        const _: () = assert!(core::mem::offset_of!(UtsName, machine) == 260);
         let mut buf: UtsName = unsafe { std::mem::zeroed() };
         let rc = unsafe { uname(&mut buf as *mut UtsName) };
         if rc != 0 {

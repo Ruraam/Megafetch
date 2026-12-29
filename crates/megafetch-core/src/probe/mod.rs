@@ -41,10 +41,11 @@ pub struct PlatformCaps {
 
 impl PlatformCaps {
     /// Gardes ABI réelles du binaire courant : FFI activées uniquement sur
-    /// Linux 64-bit aarch64/x86_64. Bionic/Termux n'est pas revendiqué.
+    /// Linux 64-bit gnu aarch64/x86_64. musl/bionic/Termux non prouvés => désactivés.
     pub fn detected() -> Self {
         let abi = cfg!(all(
             target_os = "linux",
+            target_env = "gnu",
             target_pointer_width = "64",
             any(target_arch = "aarch64", target_arch = "x86_64")
         ));
