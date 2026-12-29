@@ -4,11 +4,11 @@ version = 4
 
 [[package]]
 name = "megafetch-cli"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "megafetch-core",
 ]
 
 [[package]]
 name = "megafetch-core"
-version = "0.1.0"
+version = "0.1.1"
