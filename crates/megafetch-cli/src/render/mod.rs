@@ -50,4 +50,39 @@ mod tests {
         assert!(out.contains("\\u{061C}"));
         assert!(out.contains("\\x1b"));
     }
+
+    #[test]
+    fn sanitize_ansi_malformed_incomplete_nested_controls() {
+        let cases = vec![
+            ("\x1b[31mRED", "normal CSI SGR"),
+            ("\x1b[", "incomplete CSI"),
+            ("\x1b[31", "incomplete CSI params"),
+            ("\x1b[31;", "malformed CSI"),
+            ("\x1b[31m\x1b[32mX\x1b[0m", "nested/repeated SGR"),
+            ("\x1b]0;title\x07", "OSC with BEL"),
+            ("\x1b", "bare ESC at end"),
+            ("\x1b(", "incomplete charset"),
+            ("\u{009B}31m", "C1 CSI"),
+            ("A\x00B\x07C\x7fD", "C0 controls + DEL"),
+        ];
+        for (input, label) in cases {
+            let out = sanitize_text(input);
+            assert!(!out.contains('\x1b'), "ESC leaked ({label}): {out:?}");
+            assert!(
+                !out.contains('\u{009B}'),
+                "C1 CSI leaked ({label}): {out:?}"
+            );
+            assert!(
+                !out.chars().any(|c| c.is_control()),
+                "control leaked ({label}): {out:?}"
+            );
+            // visible payload preserved where safe
+            if label == "normal CSI SGR" {
+                assert!(out.contains("RED"));
+            }
+            if label == "nested/repeated SGR" {
+                assert!(out.contains('X'));
+            }
+        }
+    }
 }
