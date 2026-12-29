@@ -173,12 +173,12 @@ fn statvfs_bytes(path: &std::path::Path, ffi_enabled: bool) -> CallOutcome<(u64,
             return CallOutcome::Failed;
         }
         let frsize = if buf.f_frsize == 0 {
-            buf.f_bsize as u64
+            buf.f_bsize
         } else {
-            buf.f_frsize as u64
+            buf.f_frsize
         };
-        let total = (buf.f_blocks as u64).saturating_mul(frsize);
-        let free = (buf.f_bavail as u64).saturating_mul(frsize);
+        let total = buf.f_blocks.saturating_mul(frsize);
+        let free = buf.f_bavail.saturating_mul(frsize);
         CallOutcome::Value((total, free))
     }
 }
