@@ -3,40 +3,27 @@
 use megafetch_core::model::Field;
 use megafetch_core::redact::{is_allowed, RedactedReport};
 use megafetch_core::report::field_names as F;
-use std::env;
 
 pub fn render(rr: &RedactedReport) -> String {
     let report = rr.report();
     let allowlist = rr.allowlist();
     let mut out = String::new();
-    let color = use_color();
-    let (b, d, r) = if color {
-        ("\x1b[1m", "\x1b[2m", "\x1b[0m")
-    } else {
-        ("", "", "")
-    };
 
     if is_allowed(allowlist, F::ENVELOPE) {
         pushln(
             &mut out,
             &format!(
-                "{b}MegaFetch{r}  {}  (schéma {})",
+                "MegaFetch  {}  (schéma {})",
                 report.envelope.megafetch_version, report.envelope.schema_version
             ),
         );
-        pushln(
-            &mut out,
-            &format!("{d}Mesuré · Empilé · Garanti · Agent-ready{r}"),
-        );
+        pushln(&mut out, "Mesuré · Empilé · Garanti · Agent-ready");
         out.push('\n');
     }
 
     // Stratigraphie (linéarisé)
     if is_allowed(allowlist, F::GRAPH) {
-        pushln(
-            &mut out,
-            &format!("{b}Stratigraphie{r} (parcours explicite)"),
-        );
+        pushln(&mut out, "Stratigraphie (parcours explicite)");
         for (depth, node) in report.graph.linearized_tree() {
             let indent = "  ".repeat(depth);
             let connector = if depth == 0 { "" } else { "-> " };
@@ -53,10 +40,7 @@ pub fn render(rr: &RedactedReport) -> String {
         out.push('\n');
     }
     if is_allowed(allowlist, F::DETECTIONS) && !report.detections.is_empty() {
-        pushln(
-            &mut out,
-            &format!("{b}Détections{r} (toutes, sans élection)"),
-        );
+        pushln(&mut out, "Détections (toutes, sans élection)");
         for d in &report.detections {
             pushln(
                 &mut out,
@@ -310,7 +294,7 @@ pub fn render(rr: &RedactedReport) -> String {
     // Conflicts
     if is_allowed(allowlist, F::CONFLICTS) && !report.conflicts.is_empty() {
         out.push('\n');
-        pushln(&mut out, &format!("{b}Conflits{r} (non arbitrés)"));
+        pushln(&mut out, "Conflits (non arbitrés)");
         for c in &report.conflicts {
             pushln(&mut out, &format!("  ! {} : {}", c.field, c.note));
             for cand in &c.candidates {
@@ -333,18 +317,18 @@ pub fn render(rr: &RedactedReport) -> String {
         out.push('\n');
         pushln(
             &mut out,
-            &format!("{b}Frontière{r}: {}", report.visibility_boundary.label),
+            &format!("Frontière: {}", report.visibility_boundary.label),
         );
         pushln(
             &mut out,
-            &format!("  {d}{}{r}", report.visibility_boundary.reason),
+            &format!("  {}", report.visibility_boundary.reason),
         );
     }
 
     // Sobriety
     if is_allowed(allowlist, F::SOBRIETY) {
         out.push('\n');
-        pushln(&mut out, &format!("{b}Autosobriété{r}"));
+        pushln(&mut out, "Autosobriété");
         pushln(
             &mut out,
             &format!("  collecte: {} us", report.sobriety.collect_time_us),
@@ -378,26 +362,13 @@ pub fn render(rr: &RedactedReport) -> String {
         pushln(
             &mut out,
             &format!(
-                "{d}redaction: active (allowlist fail-closed, {} champs autorisés){r}",
+                "redaction: active (allowlist fail-closed, {} champs autorisés)",
                 report.envelope.redaction.allowed_fields.len()
             ),
         );
     }
 
     out
-}
-
-fn use_color() -> bool {
-    // Respect NO_COLOR (any presence) and TERM=dumb. No animation.
-    if env::var_os("NO_COLOR").is_some() {
-        return false;
-    }
-    match env::var("TERM") {
-        Ok(v) if v == "dumb" => return false,
-        _ => {}
-    }
-    // also avoid color when not a tty? can't detect without unsafe; default to no color for sobriety/simplicity.
-    false
 }
 
 fn pushln(out: &mut String, s: &str) {

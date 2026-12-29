@@ -68,7 +68,7 @@ pub fn collect(ctx: &Context, probes: &mut ProbeLog) -> CpuResult {
     });
     let status_exploitable = affinity_count.is_some();
 
-    let (mut affinity_allowed_count, mut conflicts) = resolve_cores(
+    let (mut affinity_allowed_count, conflicts) = resolve_cores(
         cpuinfo_count,
         &cpuinfo_path.to_string_lossy(),
         affinity_count,
@@ -121,8 +121,6 @@ pub fn collect(ctx: &Context, probes: &mut ProbeLog) -> CpuResult {
 
     // also report cpuinfo count as a limit/note when it differs? conflict handled.
     // no silent arbitration: if only one source exists, use it.
-    let _ = affinity_count; // used above
-    let _ = &mut conflicts;
 
     // Inventaire : la sonde procfs-cpu a réellement tenté /proc/cpuinfo et
     // /proc/self/status ; elle n'est « utilisée » que si au moins une source
