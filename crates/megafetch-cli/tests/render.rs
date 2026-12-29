@@ -5,15 +5,31 @@ use megafetch_core::report::field_names as F;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-fn tmpdir(name: &str) -> PathBuf {
-    let p = PathBuf::from(format!(
-        "/tmp/opencode/megafetch-cli-test-{}-{}",
-        name,
-        std::process::id()
-    ));
-    let _ = fs::remove_dir_all(&p);
-    fs::create_dir_all(&p).unwrap();
-    p
+struct TmpDir(PathBuf);
+impl TmpDir {
+    fn new(name: &str) -> Self {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let p = std::env::temp_dir().join(format!(
+            "megafetch-cli-test-{}-{}-{}",
+            name,
+            std::process::id(),
+            nanos
+        ));
+        let _ = fs::remove_dir_all(&p);
+        fs::create_dir_all(&p).unwrap();
+        Self(p)
+    }
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+impl Drop for TmpDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
 }
 fn write(path: &Path, content: &str) {
     if let Some(parent) = path.parent() {
@@ -21,8 +37,9 @@ fn write(path: &Path, content: &str) {
     }
     fs::write(path, content).unwrap();
 }
-fn fixture_ctx(name: &str) -> Context {
-    let root = tmpdir(name);
+fn fixture_ctx(name: &str) -> (Context, TmpDir) {
+    let tmp = TmpDir::new(name);
+    let root = tmp.path().to_path_buf();
     let roots = Roots::from_root(&root);
     write(&roots.proc.join("sys/kernel/ostype"), "Linux\n");
     write(&roots.proc.join("sys/kernel/osrelease"), "6.8.0-test\n");
@@ -52,25 +69,28 @@ fn fixture_ctx(name: &str) -> Context {
     fs::write(roots.proc.join("self/exe"), &elf).unwrap();
     let cwd = root.join("work");
     fs::create_dir_all(&cwd).unwrap();
-    Context {
-        roots,
-        env: Env::from_pairs(vec![
-            ("USER", "alice"),
-            ("SHELL", "/bin/bash"),
-            ("TERM", "xterm-256color"),
-        ]),
-        cwd,
-        pid: 42,
-        ppid: Some(1),
-        euid: Some(1000),
-        cwd_error: None,
-        caps: PlatformCaps::detected(),
-    }
+    (
+        Context {
+            roots,
+            env: Env::from_pairs(vec![
+                ("USER", "alice"),
+                ("SHELL", "/bin/bash"),
+                ("TERM", "xterm-256color"),
+            ]),
+            cwd,
+            pid: 42,
+            ppid: Some(1),
+            euid: Some(1000),
+            cwd_error: None,
+            caps: PlatformCaps::detected(),
+        },
+        tmp,
+    )
 }
 
 #[test]
 fn json_is_deterministic() {
-    let ctx = fixture_ctx("jsondet");
+    let (ctx, _tmp) = fixture_ctx("jsondet");
     let report = megafetch_core::collect::collect(&ctx);
     let rr = megafetch_core::redact::RedactedReport::unredacted(report.clone());
     let a = megafetch_cli::render::json::render(&rr);
@@ -86,7 +106,7 @@ fn json_is_deterministic() {
 
 #[test]
 fn redact_allowlist_hides_unlisted_fields() {
-    let ctx = fixture_ctx("redact");
+    let (ctx, _tmp) = fixture_ctx("redact");
     let report = megafetch_core::collect::collect(&ctx);
     let allow = vec![
         F::KERNEL_RELEASE.to_string(),
@@ -120,7 +140,7 @@ fn redact_allowlist_hides_unlisted_fields() {
 
 #[test]
 fn ai_budget_is_bounded() {
-    let ctx = fixture_ctx("budget");
+    let (ctx, _tmp) = fixture_ctx("budget");
     let report = megafetch_core::collect::collect(&ctx);
     let rr = megafetch_core::redact::RedactedReport::unredacted(report.clone());
     let out = megafetch_cli::render::ai::render(&rr, 120);
@@ -133,7 +153,7 @@ fn ai_budget_is_bounded() {
 
 #[test]
 fn ai_contains_proof_levels() {
-    let ctx = fixture_ctx("ailevels");
+    let (ctx, _tmp) = fixture_ctx("ailevels");
     let report = megafetch_core::collect::collect(&ctx);
     let out = megafetch_cli::render::ai::render(
         &megafetch_core::redact::RedactedReport::unredacted(report.clone()),
@@ -150,7 +170,7 @@ fn ai_contains_proof_levels() {
 
 #[test]
 fn terminal_control_sequences_are_neutralized() {
-    let mut ctx = fixture_ctx("sanitize");
+    let (mut ctx, _tmp) = fixture_ctx("sanitize");
     // inject control sequences into env-derived fields
     ctx.env = Env::from_pairs(vec![
         ("USER", "alice\x1b[31mBAD\x07"),
@@ -173,7 +193,7 @@ fn terminal_control_sequences_are_neutralized() {
 
 #[test]
 fn redact_allowlist_in_all_renders() {
-    let ctx = fixture_ctx("redact-all");
+    let (ctx, _tmp) = fixture_ctx("redact-all");
     let report = megafetch_core::collect::collect(&ctx);
     let allow = vec![
         F::KERNEL_RELEASE.to_string(),
@@ -197,7 +217,7 @@ fn redact_allowlist_in_all_renders() {
 
 #[test]
 fn json_is_valid_unicode_and_parseable_structure() {
-    let ctx = fixture_ctx("jsonvalid");
+    let (ctx, _tmp) = fixture_ctx("jsonvalid");
     let mut ctx = ctx;
     ctx.env = Env::from_pairs(vec![
         ("USER", "éléphant 🐘"),
@@ -249,7 +269,7 @@ fn json_is_valid_unicode_and_parseable_structure() {
 
 #[test]
 fn ai_budget_small_no_panic_and_bounded() {
-    let ctx = fixture_ctx("smallbudget");
+    let (ctx, _tmp) = fixture_ctx("smallbudget");
     let report = megafetch_core::collect::collect(&ctx);
     for budget in 0..=64 {
         let out = megafetch_cli::render::ai::render(
@@ -262,7 +282,7 @@ fn ai_budget_small_no_panic_and_bounded() {
 
 #[test]
 fn redact_no_leak_graph_conflict_provenance() {
-    let mut ctx = fixture_ctx("leak");
+    let (mut ctx, _tmp) = fixture_ctx("leak");
     // secret path in cwd
     ctx.cwd = std::path::PathBuf::from("/tmp/SECRET_CWD_PATH");
     // hostname conflict with secret values
@@ -304,7 +324,7 @@ fn non_utf8_arg_no_panic() {
 
 #[test]
 fn e04_detections_present_in_all_renders() {
-    let mut ctx = fixture_ctx("e04-render");
+    let (mut ctx, _tmp) = fixture_ctx("e04-render");
     ctx.env = Env::from_pairs(vec![
         ("USER", "alice"),
         ("SHELL", "/bin/bash"),
@@ -326,7 +346,7 @@ fn e04_detections_present_in_all_renders() {
 
 #[test]
 fn ai_and_terminal_omit_envelope_header_when_envelope_masked() {
-    let ctx = fixture_ctx("noenv");
+    let (ctx, _tmp) = fixture_ctx("noenv");
     let report = megafetch_core::collect::collect(&ctx);
     // allow only kernel release: envelope masked
     let allow = vec![F::KERNEL_RELEASE.to_string()];
@@ -347,7 +367,7 @@ fn ai_and_terminal_omit_envelope_header_when_envelope_masked() {
 
 #[test]
 fn detections_gated_by_detections_field_not_graph() {
-    let ctx = fixture_ctx("detgate");
+    let (ctx, _tmp) = fixture_ctx("detgate");
     let report = megafetch_core::collect::collect(&ctx);
     // allow GRAPH but not DETECTIONS
     let allow = vec![F::GRAPH.to_string(), F::ENVELOPE.to_string()];
@@ -365,7 +385,7 @@ fn detections_gated_by_detections_field_not_graph() {
 
 #[test]
 fn all_allowlisted_fields_are_rendered_when_allowed() {
-    let ctx = fixture_ctx("allfields");
+    let (ctx, _tmp) = fixture_ctx("allfields");
     let report = megafetch_core::collect::collect(&ctx);
     let rr = megafetch_core::redact::RedactedReport::unredacted(report);
     let json = megafetch_cli::render::json::render(&rr);
@@ -482,14 +502,14 @@ fn all_allowlisted_fields_are_rendered_when_allowed() {
 
 #[test]
 fn redaction_notice_present_when_envelope_allowed() {
-    let ctx = fixture_ctx("notice-on");
+    let (ctx, _tmp) = fixture_ctx("notice-on");
     let report = megafetch_core::collect::collect(&ctx);
     // allowlist contenant uniquement envelope : redaction active, enveloppe autorisée
     let rr = megafetch_core::redact::RedactedReport::scrub(&report, &[F::ENVELOPE.to_string()]);
     let term = megafetch_cli::render::terminal::render(&rr);
     let ai = megafetch_cli::render::ai::render(&rr, 4000);
     assert!(
-        term.contains("redaction: active (allowlist fail-closed, 1 champs autorisés)"),
+        term.contains("rédaction : active (allowlist fail-closed, 1 champs autorisés)"),
         "terminal notice manquante: {term}"
     );
     assert!(
@@ -503,7 +523,7 @@ fn redaction_notice_present_when_envelope_allowed() {
 
 #[test]
 fn redaction_notice_omitted_when_envelope_masked() {
-    let ctx = fixture_ctx("notice-off");
+    let (ctx, _tmp) = fixture_ctx("notice-off");
     let report = megafetch_core::collect::collect(&ctx);
     // allowlist sans envelope : enveloppe masquée, notice donc masquée
     let rr =
@@ -525,7 +545,7 @@ fn redaction_notice_omitted_when_envelope_masked() {
 
 #[test]
 fn system_block_opens_for_system_os_id_only() {
-    let ctx = fixture_ctx("sysidonly");
+    let (ctx, _tmp) = fixture_ctx("sysidonly");
     let report = megafetch_core::collect::collect(&ctx);
     // allowlist contenant uniquement system.os_id
     let rr = megafetch_core::redact::RedactedReport::scrub(&report, &[F::SYSTEM_OS_ID.to_string()]);
@@ -550,7 +570,7 @@ fn system_block_opens_for_system_os_id_only() {
 
 #[test]
 fn kernel_block_opens_for_kernel_version_only() {
-    let ctx = fixture_ctx("kernelversiononly");
+    let (ctx, _tmp) = fixture_ctx("kernelversiononly");
     let report = megafetch_core::collect::collect(&ctx);
     // allowlist contenant uniquement kernel.version
     let rr =
@@ -578,7 +598,7 @@ fn kernel_block_opens_for_kernel_version_only() {
 
 #[test]
 fn m07_json_envelope_probes_emit_state_and_detail() {
-    let mut ctx = fixture_ctx("m07-json");
+    let (mut ctx, _tmp) = fixture_ctx("m07-json");
     fs::remove_file(ctx.roots.etc.join("os-release")).unwrap();
     ctx.caps = PlatformCaps {
         ffi_statvfs: false,
@@ -625,4 +645,75 @@ fn m07_json_envelope_probes_emit_state_and_detail() {
     let env_json = megafetch_cli::render::json::render(&env_rr);
     assert!(env_json.contains("\"probes\":[]"), "{env_json}");
     assert!(!env_json.contains("\"garde ABI\""), "{env_json}");
+}
+
+#[test]
+fn error_path_keeps_explicit_lang_from_args() {
+    use std::process::Command;
+    let bin = env!("CARGO_BIN_EXE_megafetch");
+
+    let out_en = Command::new(bin)
+        .args(["--lang", "en", "--wat"])
+        .env_remove("LC_ALL")
+        .env_remove("LC_MESSAGES")
+        .env("LANG", "fr_FR.UTF-8")
+        .output()
+        .expect("run");
+    assert_eq!(out_en.status.code(), Some(2));
+    let err_en = String::from_utf8_lossy(&out_en.stderr);
+    assert!(err_en.contains("unknown option"), "err_en: {err_en}");
+    assert!(err_en.contains("help"), "err_en: {err_en}");
+    assert!(!err_en.contains("option inconnue"), "err_en: {err_en}");
+
+    let out_fr = Command::new(bin)
+        .args(["--lang", "fr", "--wat"])
+        .env_remove("LC_ALL")
+        .env_remove("LC_MESSAGES")
+        .env("LANG", "en_US.UTF-8")
+        .output()
+        .expect("run");
+    assert_eq!(out_fr.status.code(), Some(2));
+    let err_fr = String::from_utf8_lossy(&out_fr.stderr);
+    assert!(err_fr.contains("option inconnue"), "err_fr: {err_fr}");
+    assert!(err_fr.contains("aide"), "err_fr: {err_fr}");
+    assert!(!err_fr.contains("unknown option"), "err_fr: {err_fr}");
+}
+
+#[test]
+fn error_path_last_valid_lang_wins_when_later_lang_invalid() {
+    use std::process::Command;
+    let bin = env!("CARGO_BIN_EXE_megafetch");
+
+    // --lang en puis --lang de (invalide): dernière langue valide = en => erreur+aide EN
+    let out_en = Command::new(bin)
+        .args(["--lang", "en", "--lang", "de"])
+        .env_remove("LC_ALL")
+        .env_remove("LC_MESSAGES")
+        .env("LANG", "fr_FR.UTF-8")
+        .output()
+        .expect("run");
+    assert_eq!(out_en.status.code(), Some(2));
+    let err_en = String::from_utf8_lossy(&out_en.stderr);
+    assert!(err_en.contains("invalid value"), "err_en: {err_en}");
+    assert!(err_en.contains("help"), "err_en: {err_en}");
+    assert!(!err_en.contains("valeur invalide"), "err_en: {err_en}");
+    assert!(!err_en.contains("aide"), "err_en: {err_en}");
+
+    // inverse: --lang fr puis --lang de (invalide) => erreur+aide FR
+    let out_fr = Command::new(bin)
+        .args(["--lang", "fr", "--lang", "de"])
+        .env_remove("LC_ALL")
+        .env_remove("LC_MESSAGES")
+        .env("LANG", "en_US.UTF-8")
+        .output()
+        .expect("run");
+    assert_eq!(out_fr.status.code(), Some(2));
+    let err_fr = String::from_utf8_lossy(&out_fr.stderr);
+    assert!(err_fr.contains("valeur invalide"), "err_fr: {err_fr}");
+    assert!(err_fr.contains("aide"), "err_fr: {err_fr}");
+    assert!(!err_fr.contains("invalid value"), "err_fr: {err_fr}");
+    assert!(
+        !err_fr.contains("Usage: megafetch [--json] [--ai --budget N] [--redact FIELDS]"),
+        "err_fr: {err_fr}"
+    );
 }

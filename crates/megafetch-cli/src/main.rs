@@ -21,36 +21,44 @@ fn exit_for_io(err: &io::Error) -> ExitCode {
 }
 
 fn patch_render_time(output: &str, mode: &megafetch_cli::args::Mode, render_us: u64) -> String {
-    let (from, to) = match mode {
-        megafetch_cli::args::Mode::Terminal => (
-            "  rendu: INCONNU (non mesuré)".to_string(),
-            format!("  rendu: {render_us} us"),
-        ),
-        megafetch_cli::args::Mode::Json => (
+    let candidates: Vec<(String, String)> = match mode {
+        megafetch_cli::args::Mode::Terminal => vec![
+            (
+                "  rendu: INCONNU (non mesuré)".to_string(),
+                format!("  rendu: {render_us} us"),
+            ),
+            (
+                "  render: UNKNOWN (not measured)".to_string(),
+                format!("  render: {render_us} us"),
+            ),
+        ],
+        megafetch_cli::args::Mode::Json => vec![(
             "\"render_time_us\":null".to_string(),
             format!("\"render_time_us\":{render_us}"),
-        ),
-        megafetch_cli::args::Mode::Ai { .. } => (
+        )],
+        megafetch_cli::args::Mode::Ai { .. } => vec![(
             "sobriety.render_time_us=INCONNU".to_string(),
             format!("sobriety.render_time_us={render_us}"),
-        ),
+        )],
     };
     // Rendu unique émis. On mesure la durée de ce rendu, puis on substitue le
     // placeholder dans la chaîne déjà produite (substitution O(n), hors rendu).
     // En mode --ai, on ne substitue que si le budget reste respecté ; sinon on
     // conserve INCONNU (pas de valeur trompeuse, pas de dépassement de budget).
-    if let Some(pos) = output.find(&from) {
-        if let megafetch_cli::args::Mode::Ai { budget } = mode {
-            let new_len = output.len() - from.len() + to.len();
-            if new_len > *budget {
-                return output.to_string();
+    for (from, to) in candidates {
+        if let Some(pos) = output.find(&from) {
+            if let megafetch_cli::args::Mode::Ai { budget } = mode {
+                let new_len = output.len() - from.len() + to.len();
+                if new_len > *budget {
+                    return output.to_string();
+                }
             }
+            let mut patched = String::with_capacity(output.len() - from.len() + to.len());
+            patched.push_str(&output[..pos]);
+            patched.push_str(&to);
+            patched.push_str(&output[pos + from.len()..]);
+            return patched;
         }
-        let mut patched = String::with_capacity(output.len() - from.len() + to.len());
-        patched.push_str(&output[..pos]);
-        patched.push_str(&to);
-        patched.push_str(&output[pos + from.len()..]);
-        return patched;
     }
     output.to_string()
 }
@@ -62,16 +70,22 @@ fn main() -> ExitCode {
         .skip(1)
         .map(|s| s.to_string_lossy().into_owned())
         .collect();
+    let lang_hint = megafetch_cli::args::lang_from_args(&argv);
     let args = match megafetch_cli::args::parse(argv) {
         Ok(a) => a,
         Err(e) => {
+            // Conserve la langue effective issue des arguments (--lang) si présente,
+            // sinon détection système.
+            let texts = megafetch_cli::i18n::Texts::new(lang_hint);
             eprintln!("megafetch: {}", megafetch_cli::render::sanitize_text(&e));
-            eprintln!("{}", megafetch_cli::args::usage());
+            eprintln!("{}", texts.usage());
             return ExitCode::from(2);
         }
     };
+    let lang = args.lang;
+    let texts = megafetch_cli::i18n::Texts::new(lang);
     if args.help {
-        return match print_out(megafetch_cli::args::usage()) {
+        return match print_out(texts.usage()) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => exit_for_io(&e),
         };
@@ -102,8 +116,8 @@ fn main() -> ExitCode {
         if !unknown.is_empty() {
             for name in &unknown {
                 eprintln!(
-                    "megafetch: avertissement: champ --redact inconnu ignoré par l'allowlist: {}",
-                    megafetch_cli::render::sanitize_text(name)
+                    "{}",
+                    texts.warn_unknown_redact_field(&megafetch_cli::render::sanitize_text(name))
                 );
             }
         }
@@ -118,7 +132,9 @@ fn main() -> ExitCode {
     let for_render = redacted.with_render_time_unknown();
     let render_start = std::time::Instant::now();
     let output = match &args.mode {
-        megafetch_cli::args::Mode::Terminal => megafetch_cli::render::terminal::render(&for_render),
+        megafetch_cli::args::Mode::Terminal => {
+            megafetch_cli::render::terminal::render_with_lang(&for_render, lang)
+        }
         megafetch_cli::args::Mode::Json => megafetch_cli::render::json::render(&for_render),
         megafetch_cli::args::Mode::Ai { budget } => {
             megafetch_cli::render::ai::render(&for_render, *budget)
@@ -143,6 +159,14 @@ mod tests {
         let patched = patch_render_time(out, &Mode::Terminal, 1234);
         assert!(patched.contains("  rendu: 1234 us"));
         assert!(!patched.contains("INCONNU"));
+    }
+
+    #[test]
+    fn terminal_replaces_placeholder_en() {
+        let out = "MegaFetch\n  render: UNKNOWN (not measured)\n  subprocesses: 0\n";
+        let patched = patch_render_time(out, &Mode::Terminal, 4321);
+        assert!(patched.contains("  render: 4321 us"));
+        assert!(!patched.contains("UNKNOWN"));
     }
 
     #[test]

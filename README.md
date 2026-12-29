@@ -55,7 +55,12 @@ cargo build --release --locked -p megafetch-cli
 ./target/release/megafetch --json
 ./target/release/megafetch --ai --budget 900
 ./target/release/megafetch --redact envelope,system.os_name,kernel.name
+./target/release/megafetch --lang en
 ```
+
+Terminal output language is auto-detected (`LC_ALL` > `LC_MESSAGES` > `LANG`, `fr_*` => French, otherwise English) and can be forced with `--lang fr|en`.
+
+Color policy: ANSI styles are emitted only on a TTY when `TERM` is not `dumb`; `NO_COLOR` disables styles only when it is present and non-empty (an absent or empty `NO_COLOR` does not disable colors).
 
 ## License
 
