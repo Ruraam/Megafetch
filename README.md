@@ -1,5 +1,13 @@
 <p align="center">
-  <img src="assets/megafetch-logo.svg" width="420" alt="URAAM logo">
+  <img src="assets/megafetch-logo.svg" width="420" alt="MegaFetch logo">
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/Rust-stable-D98E4A?style=flat-square&logo=rust&logoColor=white" alt="Rust">
+  <img src="https://img.shields.io/badge/Dependencies-zero-E8B25A?style=flat-square" alt="Zero dependencies">
+  <img src="https://img.shields.io/badge/License-GPL--3.0-B87333?style=flat-square" alt="GPL-3.0">
+  <img src="https://img.shields.io/badge/Release-v0.1.1-D98E4A?style=flat-square" alt="v0.1.1">
+  <img src="https://img.shields.io/badge/Network-none-E8B25A?style=flat-square" alt="No network">
 </p>
 
 ---
