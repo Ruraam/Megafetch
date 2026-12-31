@@ -1,4 +1,8 @@
-# MegaFetch
+<p align="center">
+  <img src="assets/megafetch-logo.svg" width="420" alt="URAAM logo">
+</p>
+
+---
 
 *English | [Français](README.fr.md)*
 
